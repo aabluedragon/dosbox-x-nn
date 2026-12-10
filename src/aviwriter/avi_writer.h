@@ -80,7 +80,7 @@ void avi_writer_free_stream(avi_writer_stream *s);
 void avi_writer_free_streams(avi_writer *w);
 avi_writer *avi_writer_create();
 void avi_writer_close_file(avi_writer *w);
-int avi_writer_open_file(avi_writer *w,const char *path);
+int avi_writer_open_file(avi_writer *w,const char *path,bool exclusive = false);
 avi_writer *avi_writer_destroy(avi_writer *w);
 int avi_writer_begin_data(avi_writer *w);
 int avi_writer_begin_header(avi_writer *w);

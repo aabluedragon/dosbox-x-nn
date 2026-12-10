@@ -237,12 +237,12 @@ void VideoCodec::AddXorFrame(void) {
 	}
 }
 
-bool VideoCodec::SetupCompress( int _width, int _height ) {
+bool VideoCodec::SetupCompress( int _width, int _height, int compression_level ) {
 	width = _width;
 	height = _height;
 	pitch = _width + 2*MAX_VECTOR;
 	format = ZMBV_FORMAT_NONE;
-	if (deflateInit (&zstream, 4) != Z_OK)
+	if (deflateInit (&zstream, compression_level) != Z_OK)
 		return false;
 	return true;
 }

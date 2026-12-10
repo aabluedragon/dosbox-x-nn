@@ -2,6 +2,13 @@
 
 This fork is the DOSBox-X that [NukemNet](https://nukemnet.com) downloads automatically. It adds:
 
+- `CAPTURE START|STOP|STATUS` controls video/audio recording from DOS. Optional
+  `--output`, `--max-size`, `--max-time` and `--quality` configure AVI capture.
+  `--hls-type standard|short|ll` creates H.264/AAC HLS, including CMAF partial
+  segments for LL-HLS, on the host filesystem or through HTTP/HTTPS PUT with
+  `--auth user:password`. HLS requires FFmpeg; uploads also require curl. See
+  [README.video](../README.video) for syntax, dependencies and origin requirements.
+
 - Full Ethernet IPX frames (1,500 bytes) in the IPX client and server, so Windows 95 guests can play
   IPX multiplayer games. Upstream truncates them at 1,424 bytes: the lobby can work while the match
   fails to start. DOS IPX games are unaffected.

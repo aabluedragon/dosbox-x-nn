@@ -107,7 +107,7 @@ private:
 		INLINE void CopyBlock(int vx, int vy,FrameBlock * block);
 public:
 	VideoCodec();
-	bool SetupCompress( int _width, int _height);
+	bool SetupCompress( int _width, int _height, int compression_level = 4);
 	bool SetupDecompress( int _width, int _height);
 	zmbv_format_t BPPFormat( int bpp );
 	int NeededSize( int _width, int _height, zmbv_format_t _format);

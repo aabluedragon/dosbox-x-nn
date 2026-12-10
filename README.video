@@ -33,3 +33,108 @@ A: 1. Start DOSBox like this: dosbox -startmapper
 
 Q: The colours are wrong and I'm using 64 bit windows
 A: Look here: https://www.vogons.org/viewtopic.php?t=12133
+DOS command control (DOSBox-X-NN)
+================================
+
+CAPTURE START [options] starts the same video/audio capture as Capture -> Record
+video to AVI. CAPTURE STOP finalizes it; CAPTURE STATUS reports whether it is
+running and why an automatic stop occurred. Menu/hotkey stop also works for a
+command-started recording. A second START is rejected while capture is running.
+
+Examples (run at the emulated DOS prompt or in a batch file):
+
+  CAPTURE START
+  CAPTURE START --output "/home/me/videos/game.avi" --max-size 512M --max-time 300
+  CAPTURE START --output "D:\Videos\game.avi" --quality 90
+  CAPTURE STOP
+  CAPTURE STATUS
+
+--output names a HOST path, not a path on a mounted DOS drive. Quote paths with
+spaces. Without --output, AVI uses the configured captures folder and ordinary
+automatic filenames. Explicit AVI filenames are never overwritten. A game video
+mode change finishes the current AVI and starts another, adding -2, -3, etc. to
+an explicit filename. The time limit spans these files.
+
+--max-size accepts bytes or K/M/G suffixes (1024-based), with a 64K minimum. AVI
+stops before exceeding that size, reserving room for its final indexes. The last
+frame/audio chunk may be omitted to fit. --max-time is a positive number of
+seconds of recorded emulated video, with one-frame rounding. Pausing emulation
+does not consume the limit. Omit either limit for unlimited capture.
+
+--quality accepts 1..100. AVI's ZMBV codec is always lossless: this controls zlib
+compression effort (1 = fastest/larger; 100 = slower/smaller). Its default remains
+level 4. In HLS it controls H.264 image quality (higher = better/larger, mapped to
+CRF 40..10); the default is CRF 23. Recording commands do not show completion
+dialogs and restore the previous capture settings on stop. Host-file capture is
+disabled in secure mode and StreamNet's locked-down guest copies.
+
+HLS output
+----------
+
+  CAPTURE START --hls --output "/home/me/live/index.m3u8"
+  CAPTURE START --hls-type short --output "/home/me/live/"
+  CAPTURE START --hls-type ll --output "https://example.org/live/index.m3u8" --auth "user:password"
+  CAPTURE STOP
+
+--hls selects standard HLS. --hls-type also selects HLS and accepts:
+
+  standard  H.264/AAC fragmented MP4, approximately 6-second segments.
+  short     Short-segment/tuned HLS, approximately 1-second segments and
+            low-delay encoding without B frames.
+  ll        Low-Latency HLS: approximately 2-second parent segments, real CMAF
+            partial segments around 0.2 seconds, EXT-X-PART, EXT-X-PART-INF and
+            EXT-X-SERVER-CONTROL/PART-HOLD-BACK metadata. The part duration is
+            adjusted to the input frame rate and audio priming.
+
+All three produce an EVENT playlist, retaining the complete recording, with a
+unique set of initialization/media files for each session. STOP publishes the
+last segment and EXT-X-ENDLIST. Local publication is atomic; output directories
+are created as needed. The output may be a directory or a .m3u8 filename; the
+default is captures/hls/index.m3u8. HLS keeps the first capture's resolution and
+scales later DOS video mode changes to that canvas. The audio sample rate must
+remain constant.
+
+An HTTP/HTTPS output performs PUT requests for initialization files, parts,
+segments and the playlist, publishing each media object before a playlist that
+references it. The endpoint must accept PUT at each sibling URL and serve the
+uploaded files for playback. --auth supplies HTTP Basic authentication for every
+upload. Repeat --header "Name: value" to send custom headers with every upload
+(init, parts, segments and playlists). For example, Bearer authentication:
+
+  CAPTURE START --hls-type ll --output "https://example.org/live/index.m3u8" --header "Authorization: Bearer TOKEN" --header "X-Upload-Key: VALUE"
+
+An explicit Authorization header takes precedence over --auth. Header names must
+be valid HTTP field names; control characters are rejected. Header values are
+kept out of capture status/error messages. Headers require an HTTP/HTTPS HLS
+output; they are not applicable to local files.
+
+HTTPS uses curl's normal certificate validation (including its system CA
+store/CURL_CA_BUNDLE); this command never disables certificate checks. Status
+and error messages do not print the upload URL or credentials. Query strings on
+the upload URL are passed to each upload; configure playback authentication at
+the serving endpoint separately.
+
+LL-HLS file generation does not turn an ordinary static file server into a
+blocking origin. Blocking playlist reloads, preload requests and delta updates
+require support at the serving endpoint; we do not advertise those capabilities
+or generate preload hints for nonexistent files. An LL-HLS-aware player is
+needed to use the parts. Player buffering, HTTP upload speed and origin behavior
+determine actual end-to-end delay; choosing ll does not guarantee a latency.
+The protocol's optional server features are described in the HTTP Live Streaming
+2nd Edition draft: https://datatracker.ietf.org/doc/html/draft-pantos-hls-rfc8216bis
+
+HLS requires an FFmpeg executable with libx264 and AAC encoding. HTTP/HTTPS also
+requires curl. They may be on PATH or selected with --ffmpeg PATH / --curl PATH.
+No FFmpeg libraries need to be linked into DOSBox-X. Helpers are launched without
+a command shell. Avoid putting passwords in shared batch files; as with other
+command-line tools, helper arguments can be visible to local process inspectors.
+AVI recording has no new runtime dependency.
+
+For HLS, --max-size limits EACH output object (init, part, complete segment and
+playlist); an oversized object stops capture rather than being uploaded/written.
+It is not a total-session storage limit. Encoding/upload runs off the emulation
+thread with a 32 MiB input queue. Failure or sustained backpressure stops capture
+and reports an error through CAPTURE STATUS rather than accumulating unlimited
+video. STOP/finalization can wait for queued encoding/uploads; uploads and
+shutdown have bounded timeouts. An upload
+failure can leave the last successfully published live playlist on the server.

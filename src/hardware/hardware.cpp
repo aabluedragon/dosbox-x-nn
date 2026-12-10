@@ -22,12 +22,15 @@
 #include <stdio.h>
 #include <limits.h>
 #include <vector>
+#include <cmath>
+#include <sys/stat.h>
 
 #include "bitmapinfoheader.h"
 #include "dosbox.h"
 bool NN_Lockdown(void);    /* src/hardware/remoteplay.cpp: this copy plays for a remote player and may not change the host's files */
 #include "control.h"
 #include "hardware.h"
+#include "capture_video.h"
 #include "logging.h"
 #include "setup.h"
 #include "support.h"
@@ -389,6 +392,105 @@ static struct {
 #endif
 } capture;
 
+static CaptureVideoOptions command_video;
+static bool command_video_active = false, command_video_rotating = false;
+static bool command_video_size_exhausted = false;
+static bool command_video_old_native = false, command_video_old_export = false;
+static bool command_video_old_message = false;
+static double command_video_seconds = 0;
+static unsigned command_video_part = 0;
+static std::string command_video_stop_reason, command_video_last_status = "Stopped.";
+
+static void CAPTURE_CommandPoll();
+void CAPTURE_VideoEvent(bool pressed);
+std::string GetCaptureFilePath(const char *type, const char *ext);
+
+static std::string CAPTURE_CommandPath() {
+    if (!command_video_active || command_video.output.empty()) return GetCaptureFilePath("Video", ".avi");
+    std::string path = command_video.output;
+    if (command_video_part++) {
+        const auto ext = path.find_last_of('.');
+        const auto slash = path.find_last_of("/\\");
+        const size_t pos = ext != std::string::npos && (slash == std::string::npos || ext > slash) ? ext : path.size();
+        path.insert(pos, "-" + std::to_string(command_video_part));
+    }
+    return path;
+}
+
+bool CAPTURE_CommandStart(const CaptureVideoOptions &options, std::string &error) {
+#if !C_SSHOT
+    (void)options; error = "This build has no video capture support."; return false;
+#else
+    if (NN_Lockdown() || control->SecureMode()) { error = "Video capture commands are disabled in secure/locked-down mode."; return false; }
+    if (CaptureState & CAPTURE_VIDEO) { error = "Video capture is already running. Use CAPTURE STOP first."; return false; }
+    if (options.quality > 100 || !std::isfinite(options.max_seconds) || options.max_seconds < 0) { error = "Invalid capture limits or quality."; return false; }
+    if (options.hls_type != "standard" && options.hls_type != "short" && options.hls_type != "ll") { error = "HLS type must be standard, short or ll."; return false; }
+    const bool remote_output = options.output.compare(0, 7, "http://") == 0 || options.output.compare(0, 8, "https://") == 0;
+    if (options.hls && options.output.find("://") != std::string::npos && !remote_output) { error = "HLS uploads support only HTTP and HTTPS."; return false; }
+    if (!options.auth.empty() && !remote_output) { error = "--auth requires an HTTP or HTTPS HLS output."; return false; }
+    if (!options.headers.empty() && (!options.hls || !remote_output)) { error = "--header requires an HTTP or HTTPS HLS output."; return false; }
+    if (!options.hls && (!options.auth.empty() || options.output.find("://") != std::string::npos)) { error = "AVI output requires a host filesystem path; authentication is for HLS only."; return false; }
+    if (options.max_bytes && options.max_bytes < 65536) { error = "--max-size must be at least 64K."; return false; }
+    if (options.output.find_first_of("\r\n") != std::string::npos || options.auth.find_first_of("\r\n") != std::string::npos) { error = "Output/authentication contains invalid characters."; return false; }
+    if (!options.auth.empty() && options.auth.find(':') == std::string::npos) { error = "--auth requires username:password."; return false; }
+    if (!options.hls && !options.output.empty()) {
+        struct stat st = {};
+        if (!stat(options.output.c_str(), &st)) { error = "AVI output already exists; choose a new path."; return false; }
+    }
+    CaptureVideoOptions selected = options;
+    if (selected.hls && selected.output.empty()) selected.output = capturedir + CROSS_FILESPLIT + "hls/index.m3u8";
+    if (selected.hls && !CAPTURE_HLSStart(selected, error)) return false;
+    command_video = selected;
+    command_video_old_native = native_zmbv; command_video_old_export = export_ffmpeg;
+    command_video_old_message = show_recorded_filename;
+    native_zmbv = true; export_ffmpeg = false; show_recorded_filename = false;
+    command_video_seconds = 0; command_video_part = 0; command_video_stop_reason.clear();
+    command_video_size_exhausted = false;
+    CAPTURE_VideoEvent(true);
+    command_video_active = true; command_video_last_status.clear();
+    return true;
+#endif
+}
+
+bool CAPTURE_CommandStop(std::string &error) {
+#if C_SSHOT
+    if (!(CaptureState & CAPTURE_VIDEO) && !command_video_active) { error = "Video capture is not running."; return false; }
+    const bool was_hls = command_video_active && command_video.hls;
+    CaptureState |= CAPTURE_VIDEO;
+    CAPTURE_VideoEvent(true);
+    if (was_hls && !CAPTURE_HLSError().empty()) { error = CAPTURE_HLSError(); return false; }
+    return true;
+#else
+    error = "This build has no video capture support."; return false;
+#endif
+}
+
+std::string CAPTURE_CommandStatus() {
+    CAPTURE_CommandPoll();
+    if (CaptureState & CAPTURE_VIDEO) {
+        char time[64]; snprintf(time, sizeof(time), " (%.2f seconds).", command_video_seconds);
+        return command_video_active ? "Recording " + (command_video.hls ? "HLS/" + command_video.hls_type : std::string("AVI")) + time : "Recording (started from menu/hotkey).";
+    }
+    return command_video_last_status;
+}
+
+static void CAPTURE_CommandPoll() {
+#if C_SSHOT
+    if (!command_video_active) return;
+    if (command_video.hls) {
+        const auto error = CAPTURE_HLSError();
+        if (!error.empty()) command_video_stop_reason = error;
+    }
+    if (!(CaptureState & CAPTURE_VIDEO) && command_video_stop_reason.empty()) command_video_stop_reason = "Video capture failed.";
+    if (!command_video_stop_reason.empty()) {
+        // The frame writer temporarily clears CAPTURE_VIDEO while it writes.
+        // Poll at the end of the frame, never in the middle of a media write.
+        CaptureState |= CAPTURE_VIDEO;
+        CAPTURE_VideoEvent(true);
+    }
+#endif
+}
+
 #if (C_AVCODEC)
 unsigned int GFX_GetBShift();
 
@@ -644,6 +746,31 @@ FILE * OpenCaptureFile(const char * type,const char * ext) {
 static void CAPTURE_AddAviChunk(const char * tag, uint32_t size, void * data, uint32_t flags, unsigned int streamindex) {
     (void)tag;//UNUSED
 	if (capture.video.writer != NULL) {
+		if (command_video_active && command_video.max_bytes) {
+            if (command_video_size_exhausted) return;
+            uint64_t chunks = 1;
+            for (int s = 0; s < capture.video.writer->avi_stream_max; ++s) chunks += capture.video.writer->avi_stream[s].sample_index_max;
+            // Reserve both AVI indexes (16+8 bytes per sample), their chunk
+            // headers and padding before accepting a complete media chunk.
+            // Stream-writing AVI periodically rewrites its headers, so the
+            // RIFF cursor is not the end of the file. Measure the actual file.
+#if defined(WIN32)
+            struct _stat64 file = {};
+            const int stat_result = _fstat64(capture.video.writer->fd, &file);
+#else
+            struct stat file = {};
+            const int stat_result = fstat(capture.video.writer->fd, &file);
+#endif
+            if (stat_result != 0 || file.st_size < 0) {
+                command_video_size_exhausted = true;
+                command_video_stop_reason = "Stopped: cannot determine AVI file size."; return;
+            }
+            const uint64_t end = uint64_t(file.st_size);
+            if (end + size + 8 + (size & 1) + chunks * 32 + 4096 > command_video.max_bytes) {
+                command_video_size_exhausted = true;
+                command_video_stop_reason = "Stopped: AVI maximum file size reached."; return;
+            }
+        }
 		if ((int)streamindex < capture.video.writer->avi_stream_alloc) {
 			avi_writer_stream *os = capture.video.writer->avi_stream + streamindex;
 			avi_writer_stream_write(capture.video.writer,os,data,size,flags);
@@ -664,6 +791,7 @@ void CAPTURE_VideoEvent(bool pressed) {
 	if (CaptureState & CAPTURE_VIDEO) {
 		/* Close the video */
 		CaptureState &= ~((unsigned int)CAPTURE_VIDEO);
+		if (command_video_active && command_video.hls) CAPTURE_HLSStop();
 		LOG_MSG("Stopped capturing video.");	
 
 #if defined(USE_TTF)
@@ -699,6 +827,14 @@ void CAPTURE_VideoEvent(bool pressed) {
 			delete capture.video.codec;
 			capture.video.codec = NULL;
 		}
+        if (command_video_active && !command_video_rotating) {
+            command_video_last_status = command_video_stop_reason.empty() ? (command_video.hls ? "Stopped HLS." : "Stopped AVI.") : command_video_stop_reason;
+            if (command_video.hls && !CAPTURE_HLSError().empty()) command_video_last_status = CAPTURE_HLSError();
+            LOG_MSG("CAPTURE: %s", command_video_last_status.c_str());
+            native_zmbv = command_video_old_native; export_ffmpeg = command_video_old_export;
+            show_recorded_filename = command_video_old_message;
+            command_video_active = false; command_video.auth.clear(); command_video.headers.clear();
+        }
 	} else {
 		CaptureState |= CAPTURE_VIDEO;
 	}
@@ -811,6 +947,12 @@ static inline unsigned long math_gcd_png_uint_32(const png_uint_32 a,const png_u
 #endif
 
 void CAPTURE_AddImage(Bitu width, Bitu height, Bitu bpp, Bitu pitch, Bitu flags, float fps, uint8_t * data, uint8_t * pal) {
+    // Capture is host state: keep its control out of the PIC timer list, which
+    // is serialized by save states and RollbackNet. Finalize only after the
+    // frame writer has finished, including all early-return/error paths.
+    struct FrameEnd {
+        ~FrameEnd() { CAPTURE_CommandPoll(); }
+    } frame_end;
 #if (C_SSHOT)
 	Bitu i;
 	Bitu countWidth = width;
@@ -994,6 +1136,18 @@ void CAPTURE_AddImage(Bitu width, Bitu height, Bitu bpp, Bitu pitch, Bitu flags,
 	pathscr = "";
 skip_shot:
 	if (CaptureState & CAPTURE_VIDEO) {
+        if (command_video_active) {
+            if (!command_video_stop_reason.empty()) return;
+            if (fps > 0) command_video_seconds += 1.0 / fps;
+            if (command_video.hls) {
+                if (!CAPTURE_HLSImage((unsigned)countWidth, (unsigned)(height / ((flags & CAPTURE_FLAG_DBLH) ? 2 : 1)), (unsigned)bpp, (unsigned)pitch, (unsigned)flags, fps, data, pal, GFX_GetBShift())) {
+                    command_video_stop_reason = CAPTURE_HLSError();
+                    if (command_video_stop_reason.empty()) command_video_stop_reason = "HLS frame capture failed.";
+                }
+                if (command_video.max_seconds && command_video_seconds >= command_video.max_seconds) command_video_stop_reason = "Stopped: maximum recording time reached.";
+                return;
+            }
+        }
 #if defined(USE_TTF)
 		ttf_switch_off();
 #endif
@@ -1003,8 +1157,11 @@ skip_shot:
 			capture.video.height != height ||
 			capture.video.bpp != bpp ||
 			capture.video.fps != fps) {
-			if (native_zmbv && capture.video.writer != NULL)
+			if (native_zmbv && capture.video.writer != NULL) {
+                command_video_rotating = command_video_active;
 				CAPTURE_VideoEvent(true);
+                command_video_rotating = false;
+            }
 #if (C_AVCODEC)
 			else if (export_ffmpeg && ffmpeg_fmt_ctx != NULL) {
 				ffmpeg_flush_video();
@@ -1035,7 +1192,7 @@ skip_shot:
 		}
 
 		if (native_zmbv && capture.video.writer == NULL) {
-			std::string path = GetCaptureFilePath("Video",".avi");
+			std::string path = CAPTURE_CommandPath();
 			if (path == "")
 				goto skip_video;
 			pathvid = path;
@@ -1044,7 +1201,7 @@ skip_shot:
 			if (capture.video.writer == NULL)
 				goto skip_video;
 
-			if (!avi_writer_open_file(capture.video.writer,path.c_str()))
+			if (!avi_writer_open_file(capture.video.writer,path.c_str(),command_video_active))
 				goto skip_video;
 
             if (!avi_writer_set_stream_writing(capture.video.writer))
@@ -1053,7 +1210,7 @@ skip_shot:
 			capture.video.codec = new VideoCodec();
 			if (!capture.video.codec)
 				goto skip_video;
-			if (!capture.video.codec->SetupCompress( (int)width, (int)height)) 
+			if (!capture.video.codec->SetupCompress( (int)width, (int)height, command_video_active && command_video.quality ? 1 + (int)(command_video.quality * 8 / 100) : 4))
 				goto skip_video;
 			capture.video.bufSize = capture.video.codec->NeededSize((int)width, (int)height, format);
 			capture.video.buf = malloc( (size_t)capture.video.bufSize );
@@ -1611,6 +1768,7 @@ skip_shot:
 
 		/* Everything went okay, set flag again for next frame */
 		CaptureState |= CAPTURE_VIDEO;
+		if (command_video_active && command_video.max_seconds && command_video_seconds >= command_video.max_seconds) command_video_stop_reason = "Stopped: maximum recording time reached.";
 
         mainMenu.get_item("mapper_video").check(!!(CaptureState & CAPTURE_VIDEO)).refresh_item(mainMenu);
     }
@@ -1873,12 +2031,15 @@ void CAPTURE_AddWave(uint32_t freq, uint32_t len, int16_t * data) {
 #if !defined(C_EMSCRIPTEN)
 #if (C_SSHOT)
 	if (CaptureState & CAPTURE_VIDEO) {
+		if (command_video_active && command_video.hls) CAPTURE_HLSAudio(freq, len, data);
+		else {
 		Bitu left = WAVE_BUF - capture.video.audioused;
 		if (left > len)
 			left = len;
 		memcpy( &capture.video.audiobuf[capture.video.audioused], data, left*4);
 		capture.video.audioused += left;
 		capture.video.audiorate = freq;
+		}
 	}
 #endif
 	if (CaptureState & CAPTURE_WAVE) {
@@ -2124,7 +2285,7 @@ void CAPTURE_Destroy(Section *sec) {
     (void)sec;//UNUSED
 	// if capture is active, fake mapper event to "toggle" it off for each capture case.
 #if (C_SSHOT)
-	if (capture.video.writer != NULL) CAPTURE_VideoEvent(true);
+	if ((CaptureState & CAPTURE_VIDEO) || command_video_active) { CaptureState |= CAPTURE_VIDEO; CAPTURE_VideoEvent(true); }
 #endif
     if (capture.multitrack_wave.writer) CAPTURE_MTWaveEvent(true);
 	if (capture.wave.writer) CAPTURE_WaveEvent(true);

@@ -29,6 +29,8 @@ bool NN_Lockdown(void);    /* src/hardware/remoteplay.cpp: this copy plays for a
 #include <regex>
 #include <ctype.h>
 #include <math.h>
+#include <cmath>
+#include <cerrno>
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -36,6 +38,7 @@ bool NN_Lockdown(void);    /* src/hardware/remoteplay.cpp: this copy plays for a
 
 #include "menudef.h"
 #include "programs.h"
+#include "capture_video.h"
 #include "support.h"
 #include "drives.h"
 #include "cross.h"
@@ -10102,6 +10105,88 @@ int flagged_restore(char* zip)
 }
 
 #if !defined(OSFREE)
+class CAPTURE : public Program {
+    void help() {
+        WriteOut("CAPTURE START [options] | STOP | STATUS\n"
+                 "  --output PATH     Host AVI file, HLS directory or .m3u8 path/URL\n"
+                 "  --max-size N      Maximum file/object bytes (K/M/G = powers of 1024)\n"
+                 "  --max-time SEC    Stop after SEC seconds of recorded video\n"
+                 "  --quality 1..100  AVI lossless compression effort / HLS image quality\n"
+                 "  --hls             Encode H.264/AAC HLS (requires FFmpeg)\n"
+                 "  --hls-type TYPE   standard (6s), short (1s), ll (2s + 0.2s parts)\n"
+                 "  --auth USER:PASS  HTTP/HTTPS Basic authentication (requires curl)\n"
+                 "  --header \"K: V\"  HTTP upload header; repeat for multiple headers\n"
+                 "  --ffmpeg PATH     FFmpeg executable (default: ffmpeg)\n"
+                 "  --curl PATH       Upload helper executable (default: curl)\n"
+                 "Paths refer to the host filesystem, not mounted DOS drives.\n"
+                 "HLS URLs receive HTTP PUT uploads. LL-HLS serving needs an appropriate\n"
+                 "origin/player. AVI output stays lossless at every quality setting.\n");
+    }
+public:
+    ~CAPTURE() override { WriteExitStatus(); }
+    void Run() override {
+        ChangeToLongCmd();
+        exit_status = 0;
+        std::string action;
+        if (!cmd->FindCommand(1, action) || action == "/?" || action == "--help") { help(); return; }
+        for (auto &c : action) c = (char)toupper((unsigned char)c);
+        std::string error;
+        if (action == "STATUS" && cmd->GetCount() == 1) { WriteOut("%s\n", CAPTURE_CommandStatus().c_str()); return; }
+        if (action == "STOP" && cmd->GetCount() == 1) {
+            if (!CAPTURE_CommandStop(error)) { WriteOut("CAPTURE: %s\n", error.c_str()); exit_status = 1; }
+            else WriteOut("%s\n", CAPTURE_CommandStatus().c_str());
+            return;
+        }
+        if (action != "START") { WriteOut("CAPTURE: expected START, STOP or STATUS.\n"); exit_status = 1; return; }
+        CaptureVideoOptions options;
+        for (unsigned i = 2; i <= cmd->GetCount(); ++i) {
+            std::string key, value;
+            cmd->FindCommand(i, key);
+            for (auto &c : key) c = (char)tolower((unsigned char)c);
+            if (key == "--hls") { options.hls = true; continue; }
+            if (key != "--output" && key != "--max-size" && key != "--max-time" && key != "--quality" && key != "--hls-type" && key != "--auth" && key != "--header" && key != "--ffmpeg" && key != "--curl") { error = "Unknown option; use CAPTURE /? for help."; break; }
+            if (!cmd->FindCommand(++i, value) || value.empty()) { error = "Missing option value."; break; }
+            if (key == "--output") options.output = value;
+            else if (key == "--auth") options.auth = value;
+            else if (key == "--header") options.headers.push_back(value);
+            else if (key == "--ffmpeg") options.ffmpeg = value;
+            else if (key == "--curl") options.curl = value;
+            else if (key == "--hls-type") {
+                for (auto &c : value) c = (char)tolower((unsigned char)c);
+                options.hls = true; options.hls_type = value;
+            } else {
+                char *end = nullptr;
+                if (value.empty() || value[0] < '0' || value[0] > '9') { error = "Invalid numeric option value."; break; }
+                if (key == "--max-time") {
+                    const double n = strtod(value.c_str(), &end);
+                    if (*end || !std::isfinite(n) || n <= 0 || n > 31536000) { error = "--max-time requires positive seconds (up to one year)."; break; }
+                    options.max_seconds = n;
+                } else {
+                    errno = 0;
+                    const unsigned long long n = strtoull(value.c_str(), &end, 10);
+                    if (errno == ERANGE) { error = "Numeric option is too large."; break; }
+                    if (key == "--quality") {
+                        if (*end || n < 1 || n > 100) { error = "--quality must be 1..100."; break; }
+                        options.quality = (unsigned)n;
+                    } else {
+                        uint64_t multiplier = 1;
+                        if (*end) {
+                            const char suffix = (char)toupper((unsigned char)*end++);
+                            if (*end || (suffix != 'K' && suffix != 'M' && suffix != 'G')) { error = "--max-size accepts bytes or K/M/G suffix."; break; }
+                            multiplier = suffix == 'K' ? 1024 : suffix == 'M' ? 1024 * 1024 : uint64_t(1024) * 1024 * 1024;
+                        }
+                        if (!n || n > UINT64_MAX / multiplier) { error = "--max-size is out of range."; break; }
+                        options.max_bytes = n * multiplier;
+                    }
+                }
+            }
+        }
+        if (error.empty() && CAPTURE_CommandStart(options, error)) WriteOut("Video capture started. Use CAPTURE STOP or CAPTURE STATUS.\n");
+        else { WriteOut("CAPTURE: %s\n", error.c_str()); exit_status = 1; }
+    }
+};
+static void CAPTURE_ProgramStart(Program **make) { *make = new CAPTURE; }
+
 class FLAGSAVE : public Program
 {
 public:
@@ -10306,6 +10391,7 @@ void Add_VFiles(bool usecp) {
 	PROGRAMS_MakeFile("ADDKEY.COM",ADDKEY_ProgramStart,"/BIN/");
 	PROGRAMS_MakeFile("CFGTOOL.COM",CFGTOOL_ProgramStart,"/SYSTEM/");
 	PROGRAMS_MakeFile("FLAGSAVE.COM", FLAGSAVE_ProgramStart,"/SYSTEM/");
+	PROGRAMS_MakeFile("CAPTURE.COM", CAPTURE_ProgramStart,"/SYSTEM/");
 # if defined C_DEBUG
 	PROGRAMS_MakeFile("NMITEST.COM",NMITEST_ProgramStart,"/DEBUG/");
 	PROGRAMS_MakeFile("INT2FDBG.COM",INT2FDBG_ProgramStart,"/DEBUG/");

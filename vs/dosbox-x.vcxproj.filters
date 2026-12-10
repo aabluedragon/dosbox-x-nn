@@ -936,6 +936,9 @@
     <ClCompile Include="..\src\hardware\hardware.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\hardware\capture_hls.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\hardware\snd_pc98\sound\adpcmg.c">
       <Filter>Sources\hardware\snd_pc98\sound</Filter>
     </ClCompile>
@@ -2265,6 +2268,9 @@
       <Filter>Includes</Filter>
     </ClInclude>
     <ClInclude Include="..\include\hardware.h">
+      <Filter>Includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\include\capture_video.h">
       <Filter>Includes</Filter>
     </ClInclude>
     <ClInclude Include="..\include\ide.h">

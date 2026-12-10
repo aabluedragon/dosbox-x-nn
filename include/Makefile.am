@@ -14,6 +14,7 @@ dosbox.h \
 ethernet.h \
 fpu.h \
 hardware.h \
+capture_video.h \
 inout.h \
 joystick.h \
 streamnet.h \

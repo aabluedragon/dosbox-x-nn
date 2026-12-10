@@ -181,11 +181,11 @@ void avi_writer_close_file(avi_writer *w) {
     w->state = AVI_WRITER_STATE_DONE;
 }
 
-int avi_writer_open_file(avi_writer *w,const char *path) {
+int avi_writer_open_file(avi_writer *w,const char *path,bool exclusive) {
     avi_writer_close_file(w);
 
     w->own_fd = 1;
-    if ((w->fd = open(path,O_WRONLY|O_CREAT|O_TRUNC|O_BINARY,0644)) < 0)
+    if ((w->fd = open(path,O_WRONLY|O_CREAT|O_BINARY|(exclusive ? O_EXCL : O_TRUNC),0644)) < 0)
         return 0;
 
     if ((w->riff = riff_stack_create(256)) == NULL)
