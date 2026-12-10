@@ -322,16 +322,11 @@ Bits CPU_Core_Dynrec_Run(void) {
 			// no block found, thus translate the instruction stream
 			// unless the instruction is known to be modified
 #if defined(__EMSCRIPTEN__)
-			/* Always translate. The stock threshold permanently demotes any
-			 * block start with 4+ recorded invalidations to single-stepping
-			 * through the normal core - which is exactly where Build engine
-			 * games land, since they patch their render inner loops per call.
-			 * This backend reads patched immediates and displacements
-			 * indirectly (so most patches no longer invalidate at all), and a
-			 * retranslation costs tens of microseconds against a render loop
-			 * interpreted one instruction at a time, with a MakeCodePage
-			 * lookup per instruction, indefinitely. */
-			if (true) {
+			/* Keep translating 32-bit render loops: patched operands are
+			 * read indirectly. For 16-bit DOS/BIOS thunks, retain the stock
+			 * SMC threshold instead of compiling the same changing interrupt
+			 * trampoline thousands of times. */
+			if (cpu.code.big || !chandler->invalidation_map || chandler->invalidation_map[ip_point&4095]<4) {
 #else
 			if (!chandler->invalidation_map || (chandler->invalidation_map[ip_point&4095]<4)) {
 #endif

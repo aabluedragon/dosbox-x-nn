@@ -1,8 +1,9 @@
 # Browser / native netplay
 
 DOSBox-X-NN supports direct WebRTC data channels in either host direction for
-IPXNET, serial nullmodem, StreamNet remote play, InputNet and single-machine
-RollbackNet. Native/native UDP clients can still join the same native host.
+IPXNET, serial nullmodem, StreamNet remote play, InputNet and RollbackNet.
+NukemNet also orchestrates IPX/NullModem-over-StreamNet and RollbackNet clusters
+in browsers. Native/native UDP clients can still join the same native host.
 A browser game host accepts WebRTC peers; browsers cannot listen for raw UDP
 or incoming WebTransport sessions. A native guest uses its original game UDP
 socket for ICE, DTLS, SCTP and optional QUIC signaling. No additional emulator
@@ -92,10 +93,13 @@ subject to the peers' NAT/firewall rules; there is no automatic TURN relay.
 
 ## Runtime scope and verification
 
-NukemNet's browser runtime currently hosts one DOS VM. The base netplay modes
-above are supported; desktop multi-copy IPX/NullModem-over-StreamNet and
-RollbackNet clusters still require desktop orchestration. Win95's existing
-js-dos runtime remains separate. These are not silently converted to IPX.
+NukemNet uses native DOSBox-X-NN on desktop and its WASM runtime for browser DOS
+and Windows 95 games. Browser paired modes run separate workers, linked by a
+room-local datagram router. Their private control and copy ports are virtual;
+the native endpoint still exposes only its selected UDP game port. Native
+paired StreamNet hosts forward authenticated viewer traffic through that port
+to the private copy router. Browser workers transfer synced file bytes between
+their separate filesystems instead of assuming they share native file paths.
 Network snapshots use the portable protocol; both sides need this build.
 InputNet uses `mode=lockstep`; both deterministic modes force the normal CPU
 interpreter so native and WASM execute the same instructions. InputNet also
@@ -113,11 +117,11 @@ peer addresses; and NukemNet's iframe launch and file export. Reverse-host
 RollbackNet testing ran a WASM server and native guest with over 11,000 checksum
 checks and zero desyncs.
 
-The managed Chrome used for validation has `WebRtcIPHandling` set to
-`disable_non_proxied_udp`. Its WebRTC UDP policy was left intact. Browser game
-server tests used a loopback-only WebTransport fixture; actual direct WebRTC
-was tested separately with real native ICE/DTLS/SCTP peers. An unrestricted
-browser-to-native Internet session is therefore not claimed as tested here.
+Internet crossplay validation now uses an unrestricted Windows laptop browser
+and Linux native NukemNet, with automatic room signaling and direct WebRTC in
+both host directions. The original managed Chrome's UDP policy was left intact.
+See [CROSSPLAY-VALIDATION.md](CROSSPLAY-VALIDATION.md) for the gameplay matrix,
+benchmark conditions and remaining limits.
 
 ```
 cargo test --locked --manifest-path src/browsernet/Cargo.toml

@@ -18,7 +18,7 @@
 /* DEBUG: Force dual rw/rx on a Linux system that otherwise allows rwx */
 //#define DEBUG_LINUX_FORCE_MEMFD_DUAL_RW_X
 
-#if defined(C_HAVE_MEMFD_CREATE) && !defined(__ANDROID__) && !defined(ANDROID)
+#if defined(C_HAVE_MEMFD_CREATE) && !defined(__ANDROID__) && !defined(ANDROID) && !defined(EMSCRIPTEN)
 static int cache_fd = -1;
 #endif
 static uint8_t *cache_code_init = NULL; // NTS: Because dynamic code modifies cache_code as needed
@@ -76,7 +76,7 @@ static void cache_dynamic_common_alloc(Bitu allocsz) {
         else cache_code_start_ptr = NULL; /* MAP_FAILED is NOT NULL (or at least we cannot assume that) */
     }
 #endif
-#if defined(C_HAVE_MEMFD_CREATE) && !defined(__ANDROID__) && !defined(ANDROID) /* Try a Linux memfd which we can mmap twice, one read/write, one read/execute */
+#if defined(C_HAVE_MEMFD_CREATE) && !defined(__ANDROID__) && !defined(ANDROID) && !defined(EMSCRIPTEN) /* Try a Linux memfd which we can mmap twice, one read/write, one read/execute */
 /* Android NDK doesn't really have memfd_create, but automake claims so? */
     if (cache_code_start_ptr == NULL) {
         assert(cache_fd < 0);

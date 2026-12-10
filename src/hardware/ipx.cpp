@@ -982,7 +982,7 @@ bool ConnectToServer(char const *strAddr) {
 		// http://www.faqs.org/rfcs/rfc1234.html
 
 		// Select an anonymous UDP port
-		ipxClientSocket = SDLNet_UDP_Open(0);
+		ipxClientSocket = SDLNet_UDP_Open(BrowserNet_ClientPort(0));
         if(ipxClientSocket)BrowserNet_Attach(ipxClientSocket,0,BrowserNetMode::Ipx);
 		if(ipxClientSocket) {
 			// Bind UDP port to address to channel
@@ -1033,6 +1033,8 @@ bool ConnectToServer(char const *strAddr) {
 				Bits result;
 				uint32_t ticks, elapsed;
 				ticks = GetTicks();
+				uint32_t last_registration = ticks;
+				const std::vector<uint8_t> registration(regHeaderRaw,regHeaderRaw+regHeaderSz);
 
 				while(true) {
 					elapsed = GetTicks() - ticks;
@@ -1043,8 +1045,15 @@ bool ConnectToServer(char const *strAddr) {
 						return false;
 					}
 					CALLBACK_Idle();
+					if(GetTicks()-last_registration>=1000) {
+						UDPpacket retry=regPacket;
+						retry.data=const_cast<uint8_t *>(registration.data());retry.len=int(registration.size());
+						BrowserNet_UDPSend(ipxClientSocket,UDPChannel,&retry);
+						last_registration=GetTicks();
+					}
 					result = BrowserNet_UDPRecv(ipxClientSocket, &regPacket);
-					if (result != 0) {
+					if (result > 0 && regPacket.len >= int(sizeof(IPXHeader)) &&
+					    SDLNet_Read16(regHeader.dest.socket)==2 && SDLNet_Read16(regHeader.src.socket)==2) {
 						memcpy(localIpxAddr.netnode, regHeader.dest.addr.byNode.node, sizeof(localIpxAddr.netnode));
 						memcpy(localIpxAddr.netnum, regHeader.dest.network, sizeof(localIpxAddr.netnum));
 						break;

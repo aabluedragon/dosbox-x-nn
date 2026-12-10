@@ -108,17 +108,22 @@ class WebSerialClient final : public NETClientSocket {
     UDPsocket socket = nullptr;
     std::deque<uint8_t> bytes;
     void Poll() {
+        if (!socket) { isopen=false; return; }
         isopen = BrowserNet_SocketOpen(socket) && BrowserNet_PeerAlive(socket,*BrowserNet_UDPPeer(socket,0));
         uint8_t data[65535]; UDPpacket packet = {}; packet.data = data; packet.maxlen = sizeof(data);
         while (BrowserNet_UDPRecv(socket,&packet) > 0) {
+            const auto *peer=BrowserNet_UDPPeer(socket,0);
+            if (packet.address.host!=peer->host || packet.address.port!=peer->port) continue;
             if (bytes.size() + packet.len > 4u*1024u*1024u) { isopen = false; break; }
             bytes.insert(bytes.end(),data,data+packet.len);
         }
     }
 public:
     WebSerialClient(const char *destination,uint16_t port) {
-        socket = BrowserNet_UDPOpen(0); IPaddress address = {};
-        SDLNet_ResolveHost(&address,destination,port); BrowserNet_UDPBind(socket,0,&address);
+        socket = BrowserNet_UDPOpen(BrowserNet_ClientPort(0)); IPaddress address = {};
+        if (!socket) return;
+        if (SDLNet_ResolveHost(&address,destination,port)!=0) {BrowserNet_UDPClose(socket);socket=nullptr;return;}
+        BrowserNet_UDPBind(socket,0,&address);
         isopen = true;
         // Announce the socket even if the native game sends its handshake first.
         UDPpacket packet = {}; uint8_t dummy = 0; packet.data = &dummy;
@@ -143,7 +148,11 @@ public:
         for (size_t i = 0; i < n; ++i) { data[i] = bytes.front(); bytes.pop_front(); }
         size = n; return isopen;
     }
-    bool GetRemoteAddressString(char *buffer) override { std::strcpy(buffer,"browser-peer"); return isopen; }
+    bool GetRemoteAddressString(char *buffer) override {
+        const auto *peer=socket?BrowserNet_UDPPeer(socket,0):nullptr;
+        std::strcpy(buffer,peer&&SDL_SwapBE32(peer->host)==0x7f000001u?"127.0.0.1":"browser-peer");
+        return isopen;
+    }
 };
 // A browser host receives a reliable WebRTC data channel. ENet is unnecessary
 // on this path: the updated native peer adapts its UART to the same channel.
@@ -193,6 +202,7 @@ class BrowserSerialClient final : public NETClientSocket {
     uint32_t peer;
     std::deque<uint8_t> bytes;
     void Poll() {
+        browser->PollSignaling();
         ENetEvent event;
         while (enet_host_service(host,&event,0) > 0) {
             if (event.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(event.packet);
@@ -253,7 +263,7 @@ class NativeRtcSerialClient final : public NETClientSocket {
 public:
     explicit NativeRtcSerialClient(uint16_t port){
         if(SDLNet_Init()!=0)return;
-        socket=SDLNet_UDP_Open(0);
+        socket=SDLNet_UDP_Open(BrowserNet_ClientPort(0));
         if(!socket||!BrowserNet_Attach(socket,0,BrowserNetMode::Serial))return;
         SDLNet_ResolveHost(&peer,"127.0.0.1",port);SDLNet_UDP_Bind(socket,0,&peer);isopen=true;
     }
@@ -468,6 +478,7 @@ static char *enet_address_to_string(const ENetAddress &address)
 NETClientSocket *ENETServerSocket::Accept()
 {
 #ifndef EMSCRIPTEN
+    if(browser)browser->PollSignaling();
     if (browser) serial_flush(host,*browser);
 #endif
 	ENetEvent event;

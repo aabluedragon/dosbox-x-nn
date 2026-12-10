@@ -4,12 +4,16 @@
 #include <iomanip>
 #include <iostream>
 struct Fixture {
+    int callback() const { return 42; }
+    int alternate() const { return 7; }
     uintptr_t word=0, sentinel=0;
     int32_t negative=0;
     uint64_t wide=0;
     uint16_t small=0;
     uint8_t bytes[5]={};
     void *host=nullptr;
+    int (Fixture::*method)() const = &Fixture::callback;
+    uint16_t Fixture::*member = &Fixture::small;
     pic_storage_t time;
 };
 namespace NNState {
@@ -17,13 +21,13 @@ template<> struct Layout<0x1234> {
     template<class T> static void Visit(Archive& ar,T& state) {
         ar.Field(state.word);ar.Field(state.sentinel);ar.Field(state.negative);
         ar.Field(state.wide);ar.Field(state.small);ar.Field(state.bytes);
-        ar.Field(state.host);ar.Field(state.time);
+        ar.Field(state.host);ar.Field(state.method);ar.Field(state.member);ar.Field(state.time);
     }
 };
 }
 #define NN_TEST_LAYOUT_ID 0x1234
 #define NN_TEST_LAYOUT_NAME "cross-architecture fixture"
-#define NN_TEST_LAYOUT_SCHEMA "word,sentinel,negative,wide,small,bytes,host,time"
+#define NN_TEST_LAYOUT_SCHEMA "word,sentinel,negative,wide,small,bytes,host,method,member,time"
 int main(int argc,char **argv) {
     if (argc>1 && std::string(argv[1])=="selftest") {
         // Ordinary save files retain the exact bytes, including host layout.
@@ -73,11 +77,14 @@ int main(int argc,char **argv) {
     std::string hex;std::cin>>hex;std::string bytes;
     for(size_t i=0;i<hex.size();i+=2)bytes.push_back(char(std::stoul(hex.substr(i,2),nullptr,16)));
     NNState::Validate(bytes);
+    value.method=&Fixture::alternate;
     std::istringstream stream(bytes,std::ios::in|std::ios::binary);
     READ_POD_RECORD(&value,value,NN_TEST_LAYOUT);
     assert(value.word==0x12345678&&value.sentinel==UINTPTR_MAX&&value.negative==-1234);
     assert(value.wide==0x123456789abcdef0ull&&value.small==65535);
     assert(value.bytes[0]==0&&value.bytes[2]==128&&value.bytes[3]==255&&value.bytes[4]==42);
     assert(value.host==reinterpret_cast<void *>(uintptr_t(0x1234))&&double(value.time)==12345.125);
+    assert(value.method==&Fixture::alternate && (value.*value.method)()==7);
+    assert(value.member==&Fixture::small && value.*value.member==65535);
     std::cout<<"portable state decoded; pointer preserved; host width="<<sizeof(uintptr_t)<<'\n';
 }

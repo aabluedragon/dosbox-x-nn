@@ -53,6 +53,7 @@
 #include "dosbox.h"
 #include "streamnet.h"
 #include "browsernet.h"
+#include "nn_memory_equal.h"
 #include "remoteplay.h"
 
 /* Fast path flag. Defined unconditionally so that the keyboard/mouse code does
@@ -898,6 +899,13 @@ bool STREAMNET_ProposeCycleMax(uint32_t newmax,bool reset_counters) {
     if (!streamnet_capture_active) return false;      /* no session: business as usual */
     if (streamnet_cyclesync == INCYCLES_OFF) return false;
 
+    /* RollbackNet measures and schedules its shared speed in RB_MaxCycles.
+     * During BIOS/startup it already intercepts input, but its frame loop is
+     * not active yet. Ordinary auto-cycle guesses made then must not queue
+     * speed events: they would apply after joining, overriding the shared
+     * speed (a native BIOS timing gap can queue a drop to 200 cycles). */
+    if (streamnet_rollback) return true;
+
     /* Clients never decide the speed, and in "freeze" mode nobody does. */
     if (!streamnet_is_server || streamnet_cyclesync != INCYCLES_AUTO) return true;
     if (newmax == 0 || newmax == streamnet_cyclemax) return true;
@@ -1711,6 +1719,9 @@ static void RB_HandleFileRequest(StreamNetReader &r) {
     rb_filereq_ready = all;
 }
 
+#ifdef EMSCRIPTEN
+static bool RBC_ReadFile(const RBFile &file, std::vector<uint8_t> &out);
+#endif
 /* Server: the requested files, one after the other in the list's order. */
 static bool RB_BuildFileBlob(std::vector<uint8_t> &out) {
     out.clear();
@@ -1724,6 +1735,11 @@ static bool RB_BuildFileBlob(std::vector<uint8_t> &out) {
             LOG_MSG("STREAMNET: a joining computer asked for %c:\\%s, which is never sent: refused", (char)('A' + (e.drive & 31u)), e.path.c_str());
             return false;
         }
+#ifdef EMSCRIPTEN
+        std::vector<uint8_t> data;
+        if (!RBC_ReadFile(e, data)) return false;
+        out.insert(out.end(), data.begin(), data.end());
+#else
         FILE *f = RB_OpenRead(e);
         if (f == NULL) return false;
         const size_t at = out.size();
@@ -1731,6 +1747,7 @@ static bool RB_BuildFileBlob(std::vector<uint8_t> &out) {
         const size_t got = e.size ? fread(&out[at], 1, (size_t)e.size, f) : 0;
         fclose(f);
         if (got != e.size) return false;
+#endif
     }
     return true;
 }
@@ -2638,7 +2655,7 @@ static bool STREAMNET_OpenSocket(uint16_t port) {
         return false;
     }
 
-    streamnet_socket = SDLNet_UDP_Open(port);
+    streamnet_socket = SDLNet_UDP_Open(BrowserNet_ClientPort(port));
     if (streamnet_socket == NULL) {
         LOG_MSG("STREAMNET: unable to open UDP port %u: %s",(unsigned)port,SDLNet_GetError());
         return false;
@@ -3540,7 +3557,7 @@ static inline bool RB_DiffPage(RBSnap &s, unsigned r, size_t pg) {
     RBRegion &g = rb_region[r];
     const uint8_t *cur = g.base + pg * RB_PAGE;
     uint8_t *sh = &g.shadow[pg * RB_PAGE];
-    if (memcmp(cur, sh, RB_PAGE) == 0) return false;
+    if (NN_MemoryEqual(cur, sh, RB_PAGE)) return false;
     const uint32_t key = ((uint32_t)r << 28) | (uint32_t)pg;
     s.undo_page.push_back(key);
     s.undo_hash.push_back(g.hash[pg]);
@@ -4793,7 +4810,7 @@ static bool RB_LoadResyncState(const RBResyncInfo &h, const std::vector<uint8_t>
  * ever differ. */
 
 enum { RBC_CMD_SAVE = 1, RBC_CMD_MANIFEST = 2, RBC_CMD_FILEMAP = 3, RBC_CMD_LOADRESYNC = 4, RBC_CMD_START = 5, RBC_CMD_END = 6,
-       RBC_CMD_SETCOPY = 7 };
+       RBC_CMD_SETCOPY = 7, RBC_CMD_FILEMAP_DATA = 8, RBC_CMD_READFILE = 9 };
 enum { RBC_ROUTE = 0, RBC_REWIND = 1, RBC_HOLD = 2 };
 #define RBC_CHUNK      1200u
 #define RBC_MAXPKT     65000
@@ -5198,7 +5215,8 @@ static bool RBC_SendBlob(const IPaddress &to, uint32_t id, const std::vector<uin
     bool first = true;
     while (rbc_ack_have < total || (total == 0 && first)) {
         const uint32_t from = rbc_ack_have / RBC_CHUNK;
-        for (uint32_t c = from; c < nchunks && c < from + 64u; c++) {
+        const uint32_t until = std::min(nchunks, from + 64u);
+        for (uint32_t c = from; c < until; c++) {
             const uint32_t off = c * RBC_CHUNK, len = (total > off) ? std::min(RBC_CHUNK, total - off) : 0u;
             static uint8_t buf[RBC_CHUNK + 64];
             StreamNetWriter w(buf, sizeof(buf));
@@ -5210,7 +5228,11 @@ static bool RBC_SendBlob(const IPaddress &to, uint32_t id, const std::vector<uin
         first = false;
         if (total == 0) break;
         const uint32_t before = rbc_ack_have, t0 = GetTicks();
-        while (GetTicks() - t0 < 30u && rbc_ack_have == before) RBC_Poll(2);
+        const uint32_t window_end = std::min(total, until * RBC_CHUNK);
+        // A browser delivers datagrams in separate worker tasks. Resending
+        // all 64 after its first ACK floods that task queue with duplicates.
+        // Let this window finish, then retry gaps after the bounded wait.
+        while (GetTicks() - t0 < 30u && rbc_ack_have < window_end) RBC_Poll(2);
         if (rbc_ack_have != before) lastprogress = GetTicks();
         if (GetTicks() - lastprogress > 15000u) { LOG_MSG("STREAMNET: cluster: a transfer between the copies timed out"); return false; }
         if (GetTicks() - last_events >= 10u) { GFX_Events(); last_events = GetTicks(); }
@@ -5594,6 +5616,54 @@ static bool RBC_TakeManifestFull(const uint8_t *&p, const uint8_t *end, std::vec
     return true;
 }
 
+/* Native copies share host files. Each browser worker has its own MEMFS:
+ * deliver the mapped bytes as well, rather than a path in another worker. */
+static bool RBC_MapFiles(unsigned copy, const std::vector<RBFile> &files) {
+    std::vector<uint8_t> payload;
+    RBC_PutManifestFull(payload, files);
+#ifdef EMSCRIPTEN
+    uint64_t total = 0;
+    for (const auto &file : files) {
+        total += file.size;
+        if (file.size > RB_SYNC_FILE_MAX || total > RB_SYNC_TOTAL_MAX) return false;
+        FILE *input = fopen(file.host.c_str(), "rb");
+        if (!input) return false;
+        const size_t offset = payload.size();
+        payload.resize(offset + (size_t)file.size);
+        const size_t got = file.size ? fread(payload.data() + offset, 1, (size_t)file.size, input) : 0;
+        fclose(input);
+        if (got != file.size) return false;
+    }
+    return RBC_Command(copy, RBC_CMD_FILEMAP_DATA, 0, 0, 0, &payload, NULL);
+#else
+    return RBC_Command(copy, RBC_CMD_FILEMAP, 0, 0, 0, &payload, NULL);
+#endif
+}
+
+#ifdef EMSCRIPTEN
+/* A browser host must read each requested file in the worker that owns it. */
+static bool RBC_ReadFile(const RBFile &file, std::vector<uint8_t> &out) {
+    const unsigned copy = file.drive >> 5;
+    if (rbc_copies && copy != rbc_copy) {
+        if (copy >= rbc_copies) return false;
+        RBFile request = file;
+        request.drive &= 31u;
+        std::vector<uint8_t> payload;
+        RBC_PutManifestFull(payload, {request});
+        if (!RBC_Command(copy, RBC_CMD_READFILE, 0, 0, 0, &payload, &out) ||
+            out.size() != file.size + 1u || out[0] != 1) return false;
+        out.erase(out.begin());
+        return true;
+    }
+    FILE *input = RB_OpenRead(file);
+    if (!input) return false;
+    out.resize((size_t)file.size);
+    const size_t got = file.size ? fread(out.data(), 1, out.size(), input) : 0;
+    fclose(input);
+    return got == file.size;
+}
+#endif
+
 /* Loads a copy's machine at "h.frame" (the leader's, or a follower's), then saves that frame start: the extras and
  * the IPX driver's state go back after the save state. */
 static bool RBC_LoadCopy(const RBResyncInfo &h, const std::vector<uint8_t> &state, const uint8_t *ipx, size_t ipxlen, const RBCExtras &x) {
@@ -5643,12 +5713,65 @@ static void RBC_FollowerCommands(void) {
                 RBC_SendBlob(rbc_leader_addr, c.seq, blob);
                 break;
             }
-            case RBC_CMD_FILEMAP: {         /* the server's files for this copy, written by the leader */
+            case RBC_CMD_READFILE: {
+                std::vector<uint8_t> request, reply(1, 0);
+                if (!RBC_ReceiveBlob(c.seq, request, 60000u)) break;
+                const uint8_t *p = request.data(), *end = p + request.size();
+                std::vector<RBFile> wanted, own;
+                if (!request.empty() && RBC_TakeManifestFull(p, end, wanted) && p == end && wanted.size() == 1) {
+                    RB_BuildManifest(own);
+                    const RBFile &w = wanted[0];
+                    for (const auto &file : own) {
+                        if (file.drive != w.drive || file.path != w.path || file.size != w.size || file.hash != w.hash ||
+                            file.size > RB_SYNC_FILE_MAX || RB_RuleMatches(rb_match_rules, file.path)) continue;
+                        FILE *input = RB_OpenRead(file);
+                        if (!input) break;
+                        reply.resize(1u + (size_t)file.size);
+                        const size_t got = file.size ? fread(reply.data() + 1, 1, (size_t)file.size, input) : 0;
+                        fclose(input);
+                        if (got != file.size) reply.assign(1, 0);
+                        else reply[0] = 1;
+                        break;
+                    }
+                }
+                RBC_SendBlob(rbc_leader_addr, c.seq, reply);
+                break;
+            }
+            case RBC_CMD_FILEMAP:
+            case RBC_CMD_FILEMAP_DATA: {    /* the server's files for this copy, written by the leader */
                 std::vector<uint8_t> blob;
                 if (!RBC_ReceiveBlob(c.seq, blob, 60000u)) break;
                 const uint8_t *p = blob.empty() ? NULL : &blob[0], *end = p + blob.size();
                 std::vector<RBFile> m;
                 if (p == NULL || !RBC_TakeManifestFull(p, end, m)) break;
+                if (c.cmd == RBC_CMD_FILEMAP_DATA) {
+                    uint64_t total = 0;
+                    bool valid = true;
+                    for (const auto &file : m) {
+                        total += file.size;
+                        if (!RB_PlainPath(file.path) || file.drive >= DOS_DRIVES || file.size > RB_SYNC_FILE_MAX || total > RB_SYNC_TOTAL_MAX) valid = false;
+                    }
+                    if (!valid || total != (uint64_t)(end - p)) break;
+                    if (rb_sync_dir.empty()) {
+                        const char *tmp = getenv("TMPDIR");
+                        rb_sync_dir = tmp && *tmp ? tmp : "/tmp";
+                        rb_sync_dir += CROSS_FILESPLIT;
+                        rb_sync_dir += "dosbox-x-nn-rollbacknet-copy-" + std::to_string(rbc_copy) + "-" + std::to_string(GetTicks());
+                        Cross::CreateDir(rb_sync_dir);
+                    }
+                    for (size_t i = 0; i < m.size(); ++i) {
+                        auto &file = m[i];
+                        file.host = rb_sync_dir + CROSS_FILESPLIT + std::to_string(c.seq) + "-" + std::to_string(i);
+                        FILE *output = fopen(file.host.c_str(), "wb");
+                        if (!output) { valid = false; break; }
+                        const size_t put = file.size ? fwrite(p, 1, (size_t)file.size, output) : 0;
+                        fclose(output);
+                        rb_sync_temp.push_back(file.host);
+                        p += (size_t)file.size;
+                        if (put != file.size) { valid = false; break; }
+                    }
+                    if (!valid) break;
+                }
                 for (size_t i = 0; i < m.size(); i++) {
                     localDrive *ld = (m[i].drive < DOS_DRIVES) ? dynamic_cast<localDrive*>(Drives[m[i].drive]) : NULL;
                     if (ld == NULL || !RB_PlainPath(m[i].path)) continue;
@@ -6204,9 +6327,7 @@ static bool RBC_ClientJoin(uint32_t total, uint32_t server_frame, uint32_t welco
         if (!RB_MapReceivedFiles(files, err, &others)) { errmsg = err; return false; }
         for (unsigned c = 0; c < rbc_copies; c++) {
             if (c == rbc_copy || others[c].empty()) continue;
-            std::vector<uint8_t> payload;
-            RBC_PutManifestFull(payload, others[c]);
-            if (!RBC_Command(c, RBC_CMD_FILEMAP, 0, 0, 0, &payload, NULL)) { errmsg = "a copy of the game here did not take the server's files"; return false; }
+            if (!RBC_MapFiles(c, others[c])) { errmsg = "a copy of the game here did not take the server's files"; return false; }
         }
         LOG_MSG("STREAMNET: using %u of the server's files in place of ours for this session", (unsigned)rb_cli_need.size());
     }
@@ -6445,9 +6566,7 @@ static void RB_ServerApplySyncUp(const RBSyncUp &u, const std::string &name, uns
         names += (names.empty() ? "" : ", ") + std::string(1, (char)('A' + e.drive)) + ":\\" + e.path;
     }
     if (list.empty()) { LOG_MSG("STREAMNET: \"%s\" brought no files of its own: player %u's copy keeps ours", name.c_str(), copy + 1u); return; }
-    std::vector<uint8_t> payload;
-    RBC_PutManifestFull(payload, list);
-    if (!RBC_Command(copy, RBC_CMD_FILEMAP, 0, 0, 0, &payload, NULL)) { LOG_MSG("STREAMNET: player %u's copy did not take \"%s\"'s own files", copy + 1u, name.c_str()); return; }
+    if (!RBC_MapFiles(copy, list)) { LOG_MSG("STREAMNET: player %u's copy did not take \"%s\"'s own files", copy + 1u, name.c_str()); return; }
     LOG_MSG("STREAMNET: player %u's copy runs with \"%s\"'s own %s", copy + 1u, name.c_str(), names.c_str());
 }
 
@@ -6917,6 +7036,15 @@ static bool RB_ApplyClusterResync(uint32_t frame) {
         DOSBOX_AddTicksRemain((rb_realframe - r0) * streamnet_frame_ms);
     }
     else rb_realframe = r0;
+    if (joining && dos_shell_reading_input) {
+        // The DOS shell's line editor is host code. Its first autorun key
+        // cannot be predicted and corrected later by restoring guest RAM.
+        // Publish our empty input so the server can advance, then receive
+        // its authoritative first frame before handing input to any copy.
+        RB_UpdateLockstep(r0);
+        RB_SendInput(r0);
+        if (!RB_WaitForInputs(r0)) return false;
+    }
     RB_ApplyInputs(r0);
     LOG_MSG("STREAMNET: resync: took the server's machines over at frame %u", (unsigned)r0);
     return true;

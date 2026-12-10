@@ -504,16 +504,16 @@ static Bitu Normal_Loop(void) {
                 saved_allow = dosbox_allow_nonrecursive_page_fault;
                 dosbox_allow_nonrecursive_page_fault = true;
     #if C_EMSCRIPTEN
-            { const cpu_cycles_count_t before = CPU_Cycles;
-              ret = (*cpudecoder)();
-              if (before > CPU_Cycles) emu_cycles_run += (uint64_t)(before - CPU_Cycles); }
-#else
+            const cpu_cycles_count_t before = CPU_Cycles;
+#endif
             if (GCC_UNLIKELY(dosbox_core_timing)) {
                 const uint64_t t0 = DOSBOX_NanoNow();
                 ret = (*cpudecoder)();
                 dosbox_core_ns += DOSBOX_NanoNow() - t0;
             }
             else ret = (*cpudecoder)();
+#if C_EMSCRIPTEN
+            if (before > CPU_Cycles) emu_cycles_run += (uint64_t)(before - CPU_Cycles);
 #endif
                 dosbox_allow_nonrecursive_page_fault = saved_allow;
 

@@ -24,6 +24,7 @@
 #include "logging.h"
 #include "setup.h"
 #include "cpu.h"
+#include "streamnet.h"
 #include "../src/cpu/lazyflags.h"
 #include "callback.h"
 
@@ -418,7 +419,8 @@ extern unsigned int last_callback;
  * Peripheral ports (Sound Blaster, PIT, ...) keep the ISA delay - the SB DSP
  * reset handshake genuinely depends on it. */
 static inline bool IO_port_is_fast_video(const Bitu port) {
-	return port >= 0x3B0 && port <= 0x3DF;
+	// InputNet and RollbackNet peers charge the same cycles on every platform.
+	return !streamnet_capture_active && !streamnet_rollback_active && port >= 0x3B0 && port <= 0x3DF;
 }
 #endif
 
@@ -429,7 +431,7 @@ inline void IO_USEC_read_delay(const unsigned int szidx, const Bitu port) {
 	(void)port;
 #endif
 	if (io_delay_ns[szidx] > 0 && last_callback == 0/*NOT running within a callback function*/) {
-		Bits delaycyc = (CPU_CycleMax * io_delay_ns[szidx]) / 1000000;
+		Bits delaycyc = (Bits)((int64_t)CPU_CycleMax * io_delay_ns[szidx] / 1000000);
 		CPU_Cycles -= delaycyc;
 		CPU_IODelayRemoved += delaycyc;
 	}
@@ -442,7 +444,7 @@ inline void IO_USEC_write_delay(const unsigned int szidx, const Bitu port) {
 	(void)port;
 #endif
 	if (io_delay_ns[szidx] > 0 && last_callback == 0/*NOT running within a callback function*/) {
-		Bits delaycyc = (CPU_CycleMax * io_delay_ns[szidx] * 3) / (1000000 * 4);
+		Bits delaycyc = (Bits)((int64_t)CPU_CycleMax * io_delay_ns[szidx] * 3 / (1000000 * 4));
 		CPU_Cycles -= delaycyc;
 		CPU_IODelayRemoved += delaycyc;
 	}

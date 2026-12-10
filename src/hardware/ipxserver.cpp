@@ -193,6 +193,15 @@ static void IPX_ServerLoop() {
 			// Null destination node means it's a server registration packet
 			if(tmpHeader->dest.addr.byIP.host == 0x0) {
 				UnpackIP(tmpHeader->src.addr.byIP, &tmpAddr);
+				// Registration may be retried while WebRTC is being established
+				// or its reply is lost. Reuse this transport's slot even when
+				// the client still reports its initial all-zero IPX address.
+				for(i=0;i<SOCKETTABLESIZE;i++) {
+					if(connBuffer[i].connected && ipconn[i].host==inPacket.address.host && ipconn[i].port==inPacket.address.port) {
+						ackClient(inPacket.address,tmpHeader->transControl==(unsigned char)'M'&&inPacket.len>=36,&ipconnguest[i]);
+						return;
+					}
+				}
 				for(i=0;i<SOCKETTABLESIZE;i++) {
 					if(!connBuffer[i].connected) {
 						bool extAck = false;

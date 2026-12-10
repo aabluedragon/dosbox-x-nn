@@ -2413,7 +2413,16 @@ void GFX_SyncProgress(const char *heading, double fraction, const char *detail) 
     if (cluster_seat_copy) return;   /* (the copy this computer's player plays shows it) */
     if (fraction < 0) fraction = 0; else if (fraction > 1) fraction = 1;
     const int pct = (int)(fraction * 100.0 + 0.0001);
-#if defined(C_SDL2)
+#if C_EMSCRIPTEN
+    // Emscripten SDL windows share one canvas. A second SDL window replaces
+    // the game's surface and destroying it leaves that canvas on the progress
+    // screen. Let the page show progress without touching the video backend.
+    static uint32_t last_progress = 0;
+    const uint32_t now = SDL_GetTicks();
+    if (pct > 0 && pct < 100 && now - last_progress < 50u) return;
+    last_progress = now;
+    EM_ASM({ postMessage({type:'sync-progress',heading:UTF8ToString($0),detail:UTF8ToString($1),percent:$2}); },heading,detail ? detail : "",pct);
+#elif defined(C_SDL2)
     if (sdl.window != NULL) {
         char title[200];
         snprintf(title, sizeof(title), "%s %d%%", heading, pct);
@@ -2460,7 +2469,9 @@ void GFX_SyncProgress(const char *heading, double fraction, const char *detail) 
 }
 
 void GFX_SyncProgressDone(void) {
-#if defined(C_SDL2)
+#if C_EMSCRIPTEN
+    EM_ASM({ postMessage({type:'sync-progress',done:true}); });
+#elif defined(C_SDL2)
     if (sync_overlay != NULL) { SDL_DestroyWindow(sync_overlay); sync_overlay = NULL; sync_overlay_id = 0; }
     if (sync_title_on && sdl.window != NULL) GFX_SetTitle(-1, -1, -1, false);   /* (the usual title, as it is now) */
 #endif
@@ -6419,6 +6430,10 @@ bool gfx_in_mapper = false;
 
 
 void GFX_Events() {
+#if ((defined(C_SDL2_NET) && C_SDL2_NET) || (defined(C_SDL_NET) && C_SDL_NET)) && !defined(EMSCRIPTEN)
+    extern void BrowserNet_PumpForwarder();
+    BrowserNet_PumpForwarder();
+#endif
     REMOTEPLAY_Poll();
 #if defined(C_SDL2)
 #endif
@@ -9238,11 +9253,6 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
 
         return 0;
     }
-#endif
-
-#if C_EMSCRIPTEN
-    control->opt_debug = true;
-    control->opt_earlydebug = true;
 #endif
 
     bitop::self_test();

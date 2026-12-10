@@ -476,10 +476,9 @@ bool SaveState::savePortable(std::vector<uint8_t>& out,std::string& error) {
         for(auto& item:components) {
             if(LeanSkipped(item.first)) continue;
             std::ostringstream payload(std::ios::out|std::ios::binary);
-            item.second.comp.getBytes(payload);
-            const std::string bytes=payload.str();
-            try { NNState::Validate(bytes); }
+            try { item.second.comp.getBytes(payload); NNState::Validate(payload.str()); }
             catch(const std::exception& e) { throw std::runtime_error(item.first+": "+e.what()); }
+            const std::string bytes=payload.str();
             NNState::Put(data,item.first.size(),2);data.write(item.first.data(),item.first.size());
             NNState::Put(data,bytes.size(),8);data.write(bytes.data(),bytes.size());
         }

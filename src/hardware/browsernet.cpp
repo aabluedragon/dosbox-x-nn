@@ -70,11 +70,14 @@ std::mutex sockets_mutex;
 std::map<UDPsocket,std::shared_ptr<BrowserNet>> sockets;
 std::vector<std::weak_ptr<BrowserNet>> listeners;
 struct NativeClientLink {
-    bool client=true,signal_started=false;
+    bool client=true;
     uint32_t peer=0;
     IPaddress alias={};
     std::deque<std::vector<uint8_t>> pending;
     size_t bytes=0;
+};
+struct NativeSignalLink {
+    bool signal_started=false;
     std::string offer,answer;
     uint32_t last_offer_poll=0;
 };
@@ -115,7 +118,7 @@ bool replace_setup_file(const std::string &from,const std::string &to) {
     return std::rename(from.c_str(),to.c_str())==0;
 #endif
 }
-void poll_offer(UDPsocket socket,BrowserNet &bridge,NativeClientLink &link) {
+void poll_offer(BrowserNet &bridge,NativeSignalLink &link) {
     const uint32_t now=SDL_GetTicks();if(now-link.last_offer_poll<100)return;
     link.last_offer_poll=now;
     if(!link.signal_started){
@@ -123,13 +126,25 @@ void poll_offer(UDPsocket socket,BrowserNet &bridge,NativeClientLink &link) {
         if(path){std::string value;if(read_setup_file(path,value))link.signal_started=bridge.StartSignaling(value);}
     }
     const char *input=std::getenv("NN_BROWSER_OFFER_FILE"),*output=std::getenv("NN_BROWSER_ANSWER_FILE");
-    if(!input||!output||link.peer||!api().rtc_offer)return;
+    if(!input||!output||!api().rtc_offer)return;
     if(link.answer.empty()) {
         std::string value;if(!read_setup_file(input,value)||value==link.offer)return;
         link.offer=value;
-        IPaddress local=*SDLNet_UDP_GetPeerAddress(socket,-1);
+        IPaddress local={};
         const char *advertised=std::getenv("NN_BROWSER_ADDRESS");
-        if(SDLNet_ResolveHost(&local,advertised?advertised:"127.0.0.1",bridge.Port())!=0)return;
+        if(advertised&&*advertised) {
+            if(SDLNet_ResolveHost(&local,advertised,bridge.Port())!=0)return;
+        } else {
+            // A loopback candidate cannot pair with an Internet peer. Use a
+            // real interface when no public address was supplied by the UI.
+            IPaddress addresses[32]={};
+            const int count=SDLNet_GetLocalAddresses(addresses,32);
+            for(int i=0;i<count;++i) {
+                const uint32_t host=SDL_SwapBE32(addresses[i].host);
+                if(host&&((host>>24)!=127)){local=addresses[i];break;}
+            }
+            local.port=SDL_SwapBE16(bridge.Port());
+        }
         std::vector<uint8_t> answer(131072);
         // BrowserNet's engine is owned by the shared socket; the exported
         // helper below supplies the opaque handle without opening a socket.
@@ -177,13 +192,24 @@ std::shared_ptr<BrowserNet> BrowserNet::Create(uint16_t port, BrowserNetMode mod
     return bridge;
 }
 BrowserNet::~BrowserNet() { api().destroy(engine); }
+void BrowserNet::PollSignaling() {
+    if(!std::getenv("NN_BROWSER_OFFER_FILE")&&!std::getenv("NN_BROWSER_SIGNAL_FILE"))return;
+    // Paired games also open local game sockets. Only the public session may
+    // consume the shared signaling mailbox.
+    if(const char *selected=std::getenv("NN_BROWSER_PORT")) {
+        char *end=nullptr;const long configured=std::strtol(selected,&end,10);
+        if(end&&!*end&&configured>0&&configured<=65535&&configured!=port)return;
+    }
+    if(!signaling_state)signaling_state=std::make_shared<NativeSignalLink>();
+    poll_offer(*this,*std::static_pointer_cast<NativeSignalLink>(signaling_state));
+}
 int BrowserNet::AnswerOffer(uint32_t host,uint16_t port,const std::string &offer,uint8_t *out,size_t capacity) {
     return api().rtc_offer?api().rtc_offer(engine,host,port,reinterpret_cast<const uint8_t *>(offer.data()),offer.size(),out,capacity):-1;
 }
 
 bool BrowserNet::Feed(const IPaddress &source,const void *data,size_t size) {
     const char *local = std::getenv("NN_RP_LOCAL_ONLY");
-    if (local && *local && *local != '0' && SDL_SwapBE32(source.host) != 0x7f000001u) return false;
+    if (!public_forward && local && *local && *local != '0' && SDL_SwapBE32(source.host) != 0x7f000001u) return false;
     return api().feed(engine,SDL_SwapBE32(source.host),SDL_SwapBE16(source.port),static_cast<const uint8_t *>(data),size) != 0;
 }
 int BrowserNet::NetworkReceive(IPaddress &destination,void *data,size_t capacity) {
@@ -243,12 +269,68 @@ bool BrowserNet_Attach(UDPsocket socket,uint16_t port,BrowserNetMode mode) {
     }
     return true;
 }
+uint16_t BrowserNet_ClientPort(uint16_t port) {
+    if(port||!std::getenv("NN_BROWSER_CLIENT"))return port;
+    const char *value=std::getenv("NN_BROWSER_PORT");
+    if(!value||!*value)return port;
+    char *end=nullptr;const long parsed=std::strtol(value,&end,10);
+    return end&&!*end&&parsed>0&&parsed<=65535?uint16_t(parsed):port;
+}
+
+// Paired StreamNet games keep their existing local copy router. Their first
+// DOSBox instance owns the single public UDP endpoint for both native and
+// browser viewers, forwarding only remote-play datagrams to that local router.
+void BrowserNet_PumpForwarder() {
+    struct Route { UDPsocket socket=nullptr;IPaddress viewer={};uint32_t seen=0; };
+    struct Forwarder { bool checked=false;UDPsocket socket=nullptr;IPaddress target={};uint32_t last=0;std::map<uint64_t,Route> routes; };
+    static Forwarder forward;
+    if(!forward.checked){
+        forward.checked=true;
+        const char *to=std::getenv("NN_BROWSER_FORWARD_PORT"),*bind=std::getenv("NN_BROWSER_PORT");
+        if(!to||!bind)return;
+        const auto port=[](const char *v)->uint16_t{char *end=nullptr;const long n=std::strtol(v,&end,10);return end&&!*end&&n>0&&n<=65535?uint16_t(n):0;};
+        const uint16_t destination=port(to),public_port=port(bind);
+        if(!destination||!public_port||destination==public_port)return;
+        if(!SDLNetInited){if(SDLNet_Init()!=0)return;SDLNetInited=true;}
+        if(SDLNet_ResolveHost(&forward.target,"127.0.0.1",destination)!=0)return;
+        forward.socket=SDLNet_UDP_Open(public_port);
+        if(!forward.socket)E_Exit("Paired StreamNet cannot open game UDP port %u: %s",unsigned(public_port),SDLNet_GetError());
+        if(!BrowserNet_Attach(forward.socket,public_port,BrowserNetMode::Streamnet))
+            LOG_MSG("WEBNET: paired StreamNet browser transport unavailable; native viewers remain available");
+        if(auto bridge=lookup(forward.socket))bridge->AllowPublicForwarding();
+        LOG_MSG("WEBNET: paired StreamNet viewers share game UDP port %u",unsigned(public_port));
+    }
+    if(!forward.socket)return;
+    const uint32_t now=SDL_GetTicks();if(now-forward.last<2)return;forward.last=now;
+    uint8_t bytes[65535];UDPpacket packet={};packet.data=bytes;packet.maxlen=sizeof(bytes);
+    for(unsigned n=0;n<128&&BrowserNet_UDPRecv(forward.socket,&packet)>0;++n){
+        if(packet.len<6||std::memcmp(bytes,"NNRP",4)!=0||bytes[4]!=1)continue;
+        const IPaddress viewer=packet.address;
+        const uint64_t key=(uint64_t(viewer.host)<<16)|viewer.port;
+        auto found=forward.routes.find(key);
+        if(found==forward.routes.end()){
+            if(bytes[5]!=1||forward.routes.size()>=64)continue;
+            Route route;route.socket=SDLNet_UDP_Open(0);if(!route.socket)continue;
+            route.viewer=viewer;found=forward.routes.emplace(key,route).first;
+        }
+        found->second.seen=now;packet.address=forward.target;
+        SDLNet_UDP_Send(found->second.socket,-1,&packet);
+    }
+    for(auto i=forward.routes.begin();i!=forward.routes.end();){
+        auto &route=i->second;
+        for(unsigned n=0;n<128&&SDLNet_UDP_Recv(route.socket,&packet)>0;++n){
+            if(packet.address.host!=forward.target.host||packet.address.port!=forward.target.port)continue;
+            packet.address=route.viewer;BrowserNet_UDPSend(forward.socket,-1,&packet);
+        }
+        if(now-route.seen>180000){SDLNet_UDP_Close(route.socket);i=forward.routes.erase(i);}else ++i;
+    }
+}
 int BrowserNet_UDPSend(UDPsocket socket,int channel,UDPpacket *packet) {
     auto bridge = lookup(socket);
     if (!bridge) return SDLNet_UDP_Send(socket,channel,packet);
     if(auto link=client_link(socket)) {
       if(link->client){
-        poll_offer(socket,*bridge,*link);
+        bridge->PollSignaling();
         if(channel>=0){auto *peer=SDLNet_UDP_GetPeerAddress(socket,channel);if(peer)link->alias=*peer;}
         else link->alias=packet->address;
         if(!link->peer)link->peer=bridge->Accept();
@@ -275,7 +357,7 @@ int BrowserNet_UDPRecv(UDPsocket socket,UDPpacket *packet) {
     auto bridge = lookup(socket);
     if (!bridge) return SDLNet_UDP_Recv(socket,packet);
     auto client=client_link(socket);
-    if(client)poll_offer(socket,*bridge,*client);
+    bridge->PollSignaling();
     if(client&&client->client){
         if(!client->peer)client->peer=bridge->Accept();
         if(client->peer)while(!client->pending.empty()){
@@ -301,11 +383,21 @@ int BrowserNet_UDPRecv(UDPsocket socket,UDPpacket *packet) {
     // Alternate priority so sustained traffic from either transport cannot
     // prevent the other transport's packets from reaching the game.
     if (bridge->BrowserTurn() && receive_browser()) return 1;
+    // The guest may be waiting for a 30-byte IPX registration reply. STUN,
+    // DTLS and QUIC must be received whole before demultiplexing, regardless
+    // of the size of that guest buffer.
+    uint8_t wire_data[65535];
+    UDPpacket wire={};wire.data=wire_data;wire.maxlen=sizeof(wire_data);
     // Bound a busy peer's work per call. Native packets keep their exact wire format.
     for (unsigned i = 0; i < 128; ++i) {
-        int result = SDLNet_UDP_Recv(socket,packet);
+        int result = SDLNet_UDP_Recv(socket,&wire);
         if (result <= 0) { if (result < 0) return result; break; }
-        if (!bridge->Feed(packet->address,packet->data,packet->len)) return result;
+        if (!bridge->Feed(wire.address,wire.data,wire.len)) {
+            packet->len=std::min(wire.len,packet->maxlen);
+            std::memcpy(packet->data,wire.data,packet->len);
+            packet->address=wire.address;packet->channel=wire.channel;packet->status=packet->len;
+            return result;
+        }
     }
     flush(socket,*bridge);
     return receive_browser();
@@ -334,7 +426,14 @@ std::string BrowserNet_Status(const std::string &hostname) {
 #include <deque>
 #include <vector>
 #include <cstring>
+#include <cstdlib>
 #include "SDL.h"
+uint16_t BrowserNet_ClientPort(uint16_t port) {
+    if(port||!std::getenv("NN_BROWSER_CLIENT"))return port;
+    const char *value=std::getenv("NN_BROWSER_PORT");if(!value||!*value)return port;
+    char *end=nullptr;const long parsed=std::strtol(value,&end,10);
+    return end&&!*end&&parsed>0&&parsed<=65535?uint16_t(parsed):port;
+}
 namespace {
 struct WebPacket { std::vector<uint8_t> data; IPaddress source={}; bool explicit_source=false; };
 struct WebSocket { int ready=0; bool open=true; unsigned id=0; IPaddress peer={},local={}; std::deque<WebPacket> packets; size_t bytes=0; };
@@ -342,6 +441,7 @@ std::map<uint32_t,bool> web_peers;
 struct WebSet { std::vector<unsigned> ids; };
 std::map<unsigned,WebSocket *> web_sockets;
 unsigned next_socket = 1;
+unsigned web_port_base=20000,web_port_span=40000,web_next_port=1;
 uint8_t ingress[65535];
 EM_JS(void, web_open, (unsigned id,unsigned port), { if(typeof postMessage==='function')postMessage({type:'network-open',id:id,port:port}); });
 EM_JS(void, web_send, (unsigned id,const uint8_t *data,int size,unsigned host,unsigned port), {
@@ -351,6 +451,9 @@ EM_JS(void, web_send, (unsigned id,const uint8_t *data,int size,unsigned host,un
 EM_JS(void, web_close, (unsigned id), { postMessage({type:'network-close',id:id}); });
 }
 extern "C" {
+EMSCRIPTEN_KEEPALIVE void BROWSER_NET_SetPortBase(unsigned base) {
+    if(web_sockets.empty()&&base>=32768&&base<=65408&&base%128==0){web_port_base=base;web_port_span=128;web_next_port=1;}
+}
 EMSCRIPTEN_KEEPALIVE void BROWSER_NET_PushKey(int scancode,int down) {
     SDL_Event event = {}; event.type = down ? SDL_KEYDOWN : SDL_KEYUP;
     event.key.keysym.scancode = static_cast<SDL_Scancode>(scancode);
@@ -363,7 +466,9 @@ EMSCRIPTEN_KEEPALIVE int BROWSER_NET_SetEnvironment(int key_length,int value_len
     std::string key(reinterpret_cast<const char *>(ingress),key_length);
     std::string value(reinterpret_cast<const char *>(ingress+key_length),value_length);
     if(key.find('\0')!=std::string::npos||value.find('\0')!=std::string::npos)return 0;
-    const bool allowed=key=="USER"||key=="USERNAME"||key=="NN_RP_AUTH_TOKEN"||key=="NN_RP_AUTH_SECRET"||key=="NN_BROWSER_CLIENT";
+    const bool allowed=key=="USER"||key=="USERNAME"||key=="NN_RP_AUTH_TOKEN"||key=="NN_RP_AUTH_SECRET"||key=="NN_BROWSER_CLIENT"||key=="NN_BROWSER_PORT"
+        ||key=="NN_DOSBOX_CONTROL_PORT"||key=="NN_DOSBOX_CONTROL_TOKEN"||key=="NN_RB_SEAT_REPORT"
+        ||key=="NN_RB_TRACE"||key=="NN_RB_EVLOG"||key=="NN_RB_DUMP"||key=="NN_RB_FULLDUMP";
     return allowed && setenv(key.c_str(),value.c_str(),1)==0;
 }
 
@@ -395,8 +500,11 @@ int BrowserNet_ResolveHost(IPaddress *address,const char *host,uint16_t port) {
 }
 bool BrowserNet_SocketOpen(UDPsocket socket) { return reinterpret_cast<WebSocket *>(socket)->open; }
 UDPsocket BrowserNet_UDPOpen(uint16_t port) {
+    const auto used=[](unsigned p){for(const auto &item:web_sockets)if(SDL_SwapBE16(item.second->local.port)==p)return true;return false;};
+    if(!port){for(unsigned n=0;n<web_port_span;++n){const unsigned candidate=web_port_base+(web_next_port++%web_port_span);if(!used(candidate)){port=uint16_t(candidate);break;}}}
+    if(!port||used(port)){SDL_SetError("Local UDP port is in use");return nullptr;}
     auto *socket = new WebSocket; socket->id = next_socket++;
-    socket->local.host = SDL_SwapBE32(0x7f000001); socket->local.port = SDL_SwapBE16(port ? port : uint16_t(20000 + socket->id));
+    socket->local.host = SDL_SwapBE32(0x7f000001); socket->local.port = SDL_SwapBE16(port);
     web_sockets[socket->id] = socket;
     web_open(socket->id,SDL_SwapBE16(socket->local.port));
     return reinterpret_cast<UDPsocket>(socket);

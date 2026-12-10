@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {BrowserGameHost} from '../web/browserhost.js';
+import {BrowserGameHost,gatherIce} from '../web/browserhost.js';
 import {Reassembler,encodePacket} from '../web/browsernet.js';
 import {encodeInvitation,decodeInvitation} from '../web/signaling.js';
 class Channel{constructor(label,options){Object.assign(this,{label,bufferedAmount:0,maxPacketLifeTime:null,maxRetransmits:null,...options,sent:[]});}send(data){this.sent.push(new Uint8Array(data));}close(){}}
@@ -13,6 +13,12 @@ class Peer{
  close(){this.connectionState='closed';}
 }
 globalThis.RTCPeerConnection=Peer;
+test('a slow STUN lookup preserves usable UDP candidates at the gathering deadline',async()=>{
+ const pc=new EventTarget();Object.assign(pc,{iceGatheringState:'gathering',connectionState:'new',localDescription:{sdp:'a=candidate:1 1 udp 123 203.0.113.1 5000 typ srflx\r\n'}});
+ await gatherIce(pc,5);
+ pc.localDescription.sdp='';await assert.rejects(gatherIce(pc,5),/without UDP candidates/);
+ const waiting=gatherIce(pc,1000);pc.connectionState='closed';pc.dispatchEvent(new Event('connectionstatechange'));await assert.rejects(waiting,/Peer closed/);
+});
 for(const mode of ['ipx','inputnet','streamnet','rollback','serial']){
  test(`${mode}: peer addresses stay separate, queued client data survives setup`,async()=>{
   const received=[],states=[];const host=new BrowserGameHost({mode,onPacket:(id,data)=>received.push({id,data}),onPeer:(id,alive)=>states.push([id,alive])});

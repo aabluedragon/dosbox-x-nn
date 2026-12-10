@@ -17,6 +17,13 @@ out dx,al
 mov dx,3fch
 mov al,3
 out dx,al
+; Wait for the peer's modem lines before testing payload bytes. A listening
+; nullmodem has no connected transport when this DOS program first starts.
+wait_peer:
+mov dx,3feh
+in al,dx
+test al,20h
+jz wait_peer
 mov si,bytes
 mov cx,256
 next:

@@ -120,12 +120,12 @@ restart_prefix:
 		if (!decode.page.invmap) opcode=decode_fetchb();
 		else {
 #if defined(__EMSCRIPTEN__)
-				/* this backend reads patched operands indirectly and
-				 * retranslates cheaply, so heavily-modified bytes do not
-				 * end the block - a cached BR_Opcode stub here would
-				 * single-step the patched loop through the normal core */
-				opcode=decode_fetchb();
-#else
+			// The 32-bit renderer can keep indirect patched operands. Stop
+			// before frequently changing opcodes in 16-bit interrupt thunks.
+			if (cpu.code.big) opcode=decode_fetchb();
+			else
+			#endif
+			{
 			// some entries in the invalidation map, see if the next
 			// instruction is known to be modified a lot
 			if (decode.page.index<4096) {
@@ -137,7 +137,7 @@ restart_prefix:
 				if (GCC_UNLIKELY(decode.page.invmap && 
 					(decode.page.invmap[decode.page.index-1]>=4))) goto illegalopcode;
 			}
-#endif
+			}
 		}
 		switch (opcode) {
 		// instructions 'op reg8,reg8' and 'op [],reg8'

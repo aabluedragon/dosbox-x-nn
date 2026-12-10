@@ -6519,7 +6519,7 @@ public:
         SDL_InitSubSystem(SDL_INIT_AUDIO);  /* sound is optional */
         if (!RP_OpenNet()) { error = "Networking is not available"; return false; }
         if (SDLNet_ResolveHost(&server,host.c_str(),(Uint16)port) != 0) { error = "Unable to resolve " + host; return false; }
-        sock = SDLNet_UDP_Open(0);
+        sock = SDLNet_UDP_Open(BrowserNet_ClientPort(0));
         if(sock)BrowserNet_Attach(sock,0,BrowserNetMode::Streamnet);
         in = SDLNet_AllocPacket((int)RP_PACKET_MAX);
         out = SDLNet_AllocPacket((int)RP_PACKET_MAX);

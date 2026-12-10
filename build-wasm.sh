@@ -48,19 +48,24 @@ cd build-wasm/tree
 top="$(pwd)"
 
 FLAGS="-fwasm-exceptions -flto -msimd128 -DEMSCRIPTEN=1 -s USE_ZLIB=1 -s USE_LIBPNG=1 -s USE_SDL=2 -s USE_SDL_NET=2"
-if [ ! -f Makefile ] || [ "$(cat .nn-build-flags 2>/dev/null || true)" != "$FLAGS" ]; then
+LINKFLAGS="-O3 -flto -msimd128 --profiling-funcs -sALLOW_TABLE_GROWTH $FLAGS \
+             -s FORCE_FILESYSTEM=1 -s INITIAL_MEMORY=268435456 \
+             -s ALLOW_MEMORY_GROWTH=1 -s MAXIMUM_MEMORY=2147483648 -s JSPI \
+             -s ERROR_ON_UNDEFINED_SYMBOLS=0"
+# Network snapshots can temporarily need more space than ordinary gameplay.
+# Include link settings in the fingerprint so heap changes take effect too.
+SIGNATURE="$FLAGS|$LINKFLAGS"
+if [ ! -f Makefile ] || [ "$(cat .nn-build-flags 2>/dev/null || true)" != "$SIGNATURE" ]; then
     CC=emcc CXX=em++ LD=emcc LD_CXX=em++ AR=emar RANLIB=emranlib \
     CFLAGS="$FLAGS" CXXFLAGS="$FLAGS" \
-    LDFLAGS="-O3 -flto -msimd128 --profiling-funcs -sALLOW_TABLE_GROWTH $FLAGS \
-             -s FORCE_FILESYSTEM=1 -s INITIAL_MEMORY=536870912 -s JSPI \
-             -s ERROR_ON_UNDEFINED_SYMBOLS=0" \
+    LDFLAGS="$LINKFLAGS" \
     "${top}/configure" --host=x86_64-linux --enable-dynrec --disable-dynamic-x86 \
         --disable-fpu-x86 --enable-sdl2 \
         --with-sdl-prefix="${EMSDK}/upstream/emscripten/system" --disable-screenshots \
         --disable-opengl --disable-mt32 --enable-emscripten --enable-force-menu-sdldraw \
         --disable-x11 --disable-avcodec --disable-libslirp --disable-libfluidsynth \
         --disable-freetype --disable-gamelink
-    printf '%s\n' "$FLAGS" > .nn-build-flags
+    printf '%s\n' "$SIGNATURE" > .nn-build-flags
 fi
 
 make -j"${BUILD_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc)}"

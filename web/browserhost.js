@@ -3,6 +3,24 @@
 import {encodePacket, Reassembler} from './browsernet.js';
 const MAX_BYTES = 4 * 1024 * 1024;
 
+// Some STUN services answer IPv4 but never finish their IPv6 lookup. A
+// bounded gather must still publish the candidates that did arrive.
+export function gatherIce(pc, timeoutMs=10000) {
+  if(pc.iceGatheringState==='complete')return Promise.resolve();
+  return new Promise((resolve,reject)=>{
+    const finish=error=>{clearTimeout(timer);pc.removeEventListener('icegatheringstatechange',changed);pc.removeEventListener('connectionstatechange',closed);error?reject(error):resolve();};
+    const changed=()=>{if(pc.iceGatheringState==='complete')finish();};
+    const closed=()=>{if(pc.connectionState==='closed')finish(new Error('Peer closed'));};
+    const timer=setTimeout(()=>{
+      const candidates=pc.localDescription?.sdp?.split(/\r?\n/).some(line=>/^a=candidate:\S+ \d+ udp /i.test(line));
+      finish(candidates?undefined:new Error('ICE gathering timed out without UDP candidates'));
+    },timeoutMs);
+    pc.addEventListener('icegatheringstatechange',changed);
+    pc.addEventListener('connectionstatechange',closed);
+    changed();closed();
+  });
+}
+
 export class BrowserGameHost {
   constructor({mode, onPacket=()=>{}, onPeer=()=>{}, iceServers=[], gameHost=true}) {
     if (!['ipx','inputnet','streamnet','rollback','serial'].includes(mode)) throw new Error('Unknown hosting mode');
@@ -36,11 +54,7 @@ export class BrowserGameHost {
     };
     try {
       await pc.setLocalDescription(await pc.createOffer());
-      if(pc.iceGatheringState!=='complete') await new Promise((resolve,reject)=>{
-        const timer=setTimeout(()=>reject(new Error('ICE gathering timed out')),10000);
-        pc.onicegatheringstatechange=()=>{if(pc.iceGatheringState==='complete'){clearTimeout(timer);resolve();}};
-        pc.addEventListener('connectionstatechange',()=>{if(pc.connectionState==='closed'){clearTimeout(timer);reject(new Error('Peer closed'));}},{once:true});
-      });
+      await gatherIce(pc);
       if(!peer.opened)peer.timer=setTimeout(close,180000);
       return {peer:id,mode:this.mode,description:pc.localDescription.toJSON()};
     } catch(error){close();throw error;}
@@ -71,7 +85,7 @@ export class BrowserGameHost {
     };
     try{
       await pc.setRemoteDescription(description);await pc.setLocalDescription(await pc.createAnswer());
-      if(pc.iceGatheringState!=='complete')await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('ICE gathering timed out')),10000);pc.onicegatheringstatechange=()=>{if(pc.iceGatheringState==='complete'){clearTimeout(timer);resolve();}};});
+      await gatherIce(pc);
       if(!peer.opened)peer.timer=setTimeout(()=>this.disconnect(id),180000);
       return {peer:id,mode:this.mode,description:pc.localDescription.toJSON()};
     }catch(error){this.disconnect(id);throw error;}

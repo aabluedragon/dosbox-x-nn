@@ -42,7 +42,9 @@ template<class T> const void *Key() { static const char key=0; return &key; }
 template<class T> struct Flat { using type=typename std::remove_cv<typename std::remove_all_extents<T>::type>::type; };
 template<class T> struct SpecialFloat : std::false_type {};
 template<class T> constexpr Kind ScalarKind() {
-    return std::is_pointer<T>::value ? Pointer : std::is_union<T>::value ? Union : std::is_enum<T>::value ? Enumeration :
+    // Member-function pointers (for example DBOPL's volume/synth handlers)
+    // are host addresses too. Device loaders restore them from logical IDs.
+    return (std::is_pointer<T>::value || std::is_member_pointer<T>::value) ? Pointer : std::is_union<T>::value ? Union : std::is_enum<T>::value ? Enumeration :
         std::is_same<T,char>::value ? U8 : std::is_same<T,bool>::value ? Boolean : (std::is_floating_point<T>::value || SpecialFloat<T>::value) ? F64 :
         std::is_integral<T>::value ? (sizeof(T)==1 ? (std::is_signed<T>::value ? I8:U8) : sizeof(T)==2 ? (std::is_signed<T>::value ? I16:U16) : (std::is_signed<T>::value ? I64:U64)) : Record;
 }

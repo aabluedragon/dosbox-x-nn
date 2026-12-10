@@ -13,6 +13,8 @@
   #status { color: #9ab; }
   #screen { display: block; margin: 0 auto; background: #000; image-rendering: pixelated; outline: none; }
   #stage { padding: 8px; text-align: center; }
+  #syncProgress { position:fixed; z-index:30; top:20%; left:50%; transform:translateX(-50%); width:min(80vw,480px); padding:16px; border:1px solid #5a667a; border-radius:6px; background:#242b38; color:#e8ecf2; }
+  #syncProgress progress { display:block; width:100%; margin:12px 0; }
   /* GPU upscale: emulator renders native-res frames, CSS doubles them */
   #canvas { image-rendering: pixelated; min-width: 640px; }
   .note { padding: 4px 16px 12px; color: #778; font-size: 12px; }
@@ -64,6 +66,7 @@
 </div>
 </details>
 <div id="stage"><canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas></div>
+<div id="syncProgress" hidden role="status" aria-live="polite"><span id="syncHeading"></span><progress id="syncBar" max="100"></progress><span id="syncDetail"></span></div>
 <div class="note">
   The emulator runs in a Web Worker; this page only draws frames, plays audio and forwards input.
   The chosen folder is copied into the emulator's filesystem and mounted as C:. In Chromium browsers
@@ -145,6 +148,10 @@ window.dosboxLog = (n = 50) => logRing.slice(-n).join('\n');
 
 /* ---- worker ---- */
 let network = null, networkSocket = 0, pendingNetwork = [], pendingNetworkBytes = 0;
+let localNetwork = null;
+function localNetworkNotice(kind,fields){
+ if(localNetwork&&embedParent&&embedSession)embedParent.postMessage({protocol:'dosbox-nn-v1',session:embedSession,event:'local-network',kind,...fields},location.origin);
+}
 let hostingPort=0, signalingSession=null;
 const hostOptions=document.getElementById('hostingOptions');
 const updateHostOptions=()=>{hostOptions.hidden=document.getElementById('netRole').value!=='host'&&document.getElementById('netTransport').value!=='direct';};
@@ -209,7 +216,9 @@ worker.onmessage = (e) => {
   const m = e.data;
   switch (m.type) {
     case 'network-open':
-      if (!network || network.closed) { worker.postMessage({type:'network-disconnected',id:m.id}); break; }
+      if(localNetwork)localNetworkNotice('open',{socket:m.id,port:m.port});
+      if (!network || network.closed || localNetwork?.forwardPort) { if(!localNetwork)worker.postMessage({type:'network-disconnected',id:m.id}); break; }
+      if(localNetwork&&m.port!==hostingPort)break;
       if(network.host&&m.port!==hostingPort)break;
       if (networkSocket && networkSocket !== m.id) { setStatus('This browser session already has a multiplayer connection.'); break; }
       networkSocket = m.id;
@@ -220,6 +229,7 @@ worker.onmessage = (e) => {
       if (network?.mode === 'serial') { network.close(); worker.postMessage({type:'network-disconnected',id:m.id}); setStatus('Serial receive queue is full; connection closed.'); }
       break;
     case 'network-send':
+      if(localNetwork&&(!network||localNetwork.forwardPort||((m.host>>>0)===0x7f000001&&m.port!==hostingPort))){localNetworkNotice('send',{socket:m.id,host:m.host,port:m.port,data:m.data});break;}
       if(network?.host){if((m.host>>>28)===15)network.sendTo(m.host&0x0fffffff,new Uint8Array(m.data));break;}
       if (network && !network.send(new Uint8Array(m.data)) && network.mode === 'serial') {
         worker.postMessage({type:'network-disconnected',id:m.id});
@@ -227,6 +237,7 @@ worker.onmessage = (e) => {
       }
       break;
     case 'network-close':
+      if(localNetwork)localNetworkNotice('close',{socket:m.id});
       if (networkSocket === m.id) { if(!network?.host)network?.close(); networkSocket = 0; }
       break;
     case 'ready':
@@ -236,6 +247,10 @@ worker.onmessage = (e) => {
       break;
     case 'started': started = true; setStatus('Running.'); canvas.focus(); break;
     case 'status': setStatus(m.text); break;
+    case 'sync-progress':
+      document.getElementById('syncProgress').hidden=!!m.done;
+      if(!m.done){document.getElementById('syncHeading').textContent=m.heading;document.getElementById('syncDetail').textContent=m.detail;document.getElementById('syncBar').value=m.percent;}
+      break;
     case 'critical': console.warn(m.line); break;
     case 'log':
       logRing.push(...m.lines);
@@ -490,13 +505,17 @@ async function startDOSBox(files,options={}) {
   started = true; pickBtn.disabled = true; startEmptyBtn.disabled = true;
   try {
     let connection = null;
+    localNetwork=options.localNetwork||null;
     const mode = options.connection?.mode || document.getElementById('netMode').value;
     if(options.connection){
       connection=options.connection;hostingPort=connection.role==='host'?connection.port:0;
+      if(localNetwork)hostingPort=connection.port;
+      if(!connection.local){
       const {BrowserGameHost}=await import('./browserhost.js');
       network=new BrowserGameHost({mode,gameHost:connection.role==='host',iceServers:options.iceServers||[],
-        onPacket:(peer,data)=>deliverNetwork(data,connection.role==='host'?{host:(0xf0000000|peer)>>>0,port:connection.port}:undefined),
+        onPacket:(peer,data)=>{if(localNetwork?.forwardPort)localNetworkNotice('external',{peer,data:data.slice().buffer});else deliverNetwork(data,connection.role==='host'?{host:(0xf0000000|peer)>>>0,port:connection.port}:undefined);},
         onPeer:(peer,alive)=>{worker.postMessage({type:'network-peer-state',peer,alive});if(connection.role==='join'&&!alive)worker.postMessage({type:'network-disconnected',id:networkSocket});options.onPeer?.(peer,alive);}});
+      }
     }else if(mode && (document.getElementById('netRole').value==='host'||document.getElementById('netTransport').value==='direct')){
       hostingPort=Number(document.getElementById('hostPort').value);
       if(!Number.isInteger(hostingPort)||hostingPort<1||hostingPort>65535)throw new Error('Invalid hosting port');
@@ -516,7 +535,7 @@ async function startDOSBox(files,options={}) {
     confText.readOnly = true;
     document.querySelectorAll('#netMode,#netRole,#netTransport,#netUrl,#netHash').forEach(el=>el.disabled=true);
     const transfers = files ? files.filter(f => f.data).map(f => f.data) : [];
-    worker.postMessage({type:'start',directories:options.directories,conf:options.conf??confText.value,mount:!!files,files,network:connection,commands:options.commands,env:{...(connection?.role==='join'?{NN_BROWSER_CLIENT:mode}:{}),...options.env}},transfers);
+    worker.postMessage({type:'start',directories:options.directories,conf:options.conf??confText.value,mount:!!files,files,network:localNetwork?.forwardPort?null:connection,localPortBase:localNetwork?.portBase,noAudio:options.noAudio,commands:options.commands,env:{...(connection?.role==='join'&&!connection.local?{NN_BROWSER_CLIENT:mode,...(localNetwork?{NN_BROWSER_PORT:String(connection.port)}:{})}:{}),...options.env}},transfers);
   } catch (error) {
     network?.close(); network = null; pendingNetwork = []; pendingNetworkBytes = 0; networkSocket = 0;
     started = false; pickBtn.disabled = false; startEmptyBtn.disabled = false;
@@ -527,11 +546,13 @@ async function startDOSBox(files,options={}) {
 // Embedders use the same runtime and WebRTC implementation as the standalone UI.
 // Calls never evaluate received code or execute host shell commands.
 window.dosboxNnRuntime={
-  start:async options=>{await startDOSBox(options.files??null,options);if(options.connection&&!network)throw new Error(statusEl.textContent);},
+  start:async options=>{await startDOSBox(options.files??null,options);if(options.connection&&!options.connection.local&&!network)throw new Error(statusEl.textContent);},
   createOffer:()=>{if(!network?.createOffer)throw new Error('Direct WebRTC session is not running');return network.createOffer();},
   acceptOffer:description=>{if(!network?.acceptOffer)throw new Error('Direct WebRTC session is not running');return network.acceptOffer(description);},
   acceptAnswer:(peer,description)=>network.acceptAnswer(peer,description),
   disconnect:peer=>network?.disconnect(peer),
+  networkReceive:(id,data,source)=>worker.postMessage({type:'network-receive',id,data,...source}),
+  networkSend:(peer,data)=>network?.sendTo(peer,new Uint8Array(data)),
   close:()=>{started=false;signalingSession?.close();network?.close();worker.terminate();},
 };
 // Same-origin parent RPC used by NukemNet. Only this frame's parent may call it.
@@ -555,6 +576,8 @@ if(new URL(location.href).searchParams.get('embed')==='1'&&embedParent&&/^[a-f0-
     case 'acceptOffer':value=await window.dosboxNnRuntime.acceptOffer(m.args[0]);break;
     case 'acceptAnswer':await window.dosboxNnRuntime.acceptAnswer(m.args[0],m.args[1]);break;
     case 'disconnect':window.dosboxNnRuntime.disconnect(m.args[0]);break;
+    case 'networkReceive':if(!localNetwork)throw new Error('Local network is not enabled');window.dosboxNnRuntime.networkReceive(...m.args);break;
+    case 'networkSend':if(!localNetwork?.forwardPort)throw new Error('Forwarding is not enabled');value=window.dosboxNnRuntime.networkSend(...m.args);break;
     case 'storage':value=await storage(...m.args);break;
     case 'export':value=await new Promise(resolve=>{exportResolve=resolve;worker.postMessage({type:'export'});});break;
     case 'close':window.dosboxNnRuntime.close();break;

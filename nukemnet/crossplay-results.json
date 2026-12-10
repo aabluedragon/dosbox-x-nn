@@ -1,0 +1,199 @@
+{
+  "testedOn": "2026-12-10/11 (Asia/Jerusalem)",
+  "native": "Linux x86_64, native NukemNet Electron and SDL2 DOSBox-X-NN",
+  "browser": "Windows 11, Chrome 158.0.8127.108, Core i7-13700H, AC power, JSPI WASM workers",
+  "transport": "direct WebRTC data channel; existing game UDP port 2150; private IRC for automatic SDP signaling; no gameplay relay",
+  "matrix": [
+    {
+      "game": "NetKeen CK5",
+      "mode": "IPX",
+      "nativeHost": "gameplay passed",
+      "browserHost": "gameplay passed"
+    },
+    {
+      "game": "NetKeen CK5",
+      "mode": "IPX-over-StreamNet",
+      "nativeHost": "gameplay passed",
+      "browserHost": "gameplay passed"
+    },
+    {
+      "game": "NetKeen CK5",
+      "mode": "IPX-over-RollbackNet",
+      "nativeHost": "gameplay passed",
+      "browserHost": "gameplay passed"
+    },
+    {
+      "game": "Duke3D shareware 1.3d",
+      "mode": "IPX",
+      "nativeHost": "gameplay passed",
+      "browserHost": "gameplay passed"
+    },
+    {
+      "game": "Duke3D shareware 1.3d",
+      "mode": "serial nullmodem",
+      "nativeHost": "gameplay passed",
+      "browserHost": "gameplay passed"
+    },
+    {
+      "game": "Duke3D shareware 1.3d",
+      "mode": "IPX-over-StreamNet",
+      "nativeHost": "gameplay passed",
+      "browserHost": "gameplay passed"
+    },
+    {
+      "game": "Duke3D shareware 1.3d",
+      "mode": "serial-over-StreamNet",
+      "nativeHost": "gameplay passed",
+      "browserHost": "gameplay passed"
+    },
+    {
+      "game": "Duke3D shareware 1.3d",
+      "mode": "IPX-over-RollbackNet",
+      "nativeHost": "gameplay passed",
+      "browserHost": "gameplay passed"
+    },
+    {
+      "game": "Duke3D shareware 1.3d",
+      "mode": "serial-over-RollbackNet",
+      "nativeHost": "gameplay passed",
+      "browserHost": "gameplay passed"
+    },
+    {
+      "game": "Doom shareware 1.9",
+      "mode": "IPX",
+      "nativeHost": "gameplay passed",
+      "browserHost": "gameplay passed"
+    },
+    {
+      "game": "Doom shareware 1.9",
+      "mode": "serial nullmodem",
+      "nativeHost": "gameplay passed",
+      "browserHost": "gameplay passed"
+    },
+    {
+      "game": "Doom shareware 1.9",
+      "mode": "IPX-over-StreamNet",
+      "nativeHost": "gameplay passed",
+      "browserHost": "gameplay passed"
+    },
+    {
+      "game": "Doom shareware 1.9",
+      "mode": "serial-over-StreamNet",
+      "nativeHost": "gameplay passed",
+      "browserHost": "gameplay passed"
+    },
+    {
+      "game": "Doom shareware 1.9",
+      "mode": "IPX-over-RollbackNet",
+      "nativeHost": "gameplay passed",
+      "browserHost": "gameplay passed"
+    },
+    {
+      "game": "Doom shareware 1.9",
+      "mode": "serial-over-RollbackNet",
+      "nativeHost": "gameplay passed",
+      "browserHost": "gameplay passed"
+    }
+  ],
+  "doom1050TicDemo": {
+    "nn": {
+      "runs": [
+        {
+          "engineInitMs": 991.0,
+          "gameInitMs": 2797.5,
+          "gameplayMs": 6500.4,
+          "fromGameStartMs": 9297.9,
+          "fullWallMs": 10288.9
+        },
+        {
+          "engineInitMs": 861.6,
+          "gameInitMs": 2591.0,
+          "gameplayMs": 6399.0,
+          "fromGameStartMs": 8990.0,
+          "fullWallMs": 9851.6
+        },
+        {
+          "engineInitMs": 862.2,
+          "gameInitMs": 2499.8,
+          "gameplayMs": 6600.4,
+          "fromGameStartMs": 9100.2,
+          "fullWallMs": 9962.4
+        },
+        {
+          "engineInitMs": 871.8,
+          "gameInitMs": 2501.0,
+          "gameplayMs": 6493.8,
+          "fromGameStartMs": 8994.8,
+          "fullWallMs": 9866.6
+        }
+      ],
+      "median": {
+        "engineInitMs": 867.0,
+        "gameInitMs": 2546.0,
+        "gameplayMs": 6497.1,
+        "fromGameStartMs": 9047.5,
+        "fullWallMs": 9914.5
+      }
+    },
+    "jsdos": {
+      "runs": [
+        {
+          "engineInitMs": 190.4,
+          "gameInitMs": 445.6,
+          "gameplayMs": 8790.9,
+          "fromGameStartMs": 9237.4,
+          "fullWallMs": 9427.8
+        },
+        {
+          "engineInitMs": 176.0,
+          "gameInitMs": 443.4,
+          "gameplayMs": 9283.0,
+          "fromGameStartMs": 9727.4,
+          "fullWallMs": 9903.4
+        },
+        {
+          "engineInitMs": 254.1,
+          "gameInitMs": 455.0,
+          "gameplayMs": 8864.4,
+          "fromGameStartMs": 9320.4,
+          "fullWallMs": 9574.5
+        },
+        {
+          "engineInitMs": 187.4,
+          "gameInitMs": 444.1,
+          "gameplayMs": 9052,
+          "fromGameStartMs": 9496.9,
+          "fullWallMs": 9684.3
+        }
+      ],
+      "median": {
+        "engineInitMs": 188.9,
+        "gameInitMs": 444.9,
+        "gameplayMs": 8958.2,
+        "fromGameStartMs": 9408.6,
+        "fullWallMs": 9629.4
+      }
+    }
+  },
+  "netkeenMotionCounters": {
+    "nn": {
+      "changedFrameRates": [
+        28.64,
+        28.91
+      ]
+    },
+    "jsdos": {
+      "changedFrameRates": [
+        29.14,
+        29.43
+      ]
+    }
+  },
+  "limitations": [
+    "Short interactive tests, not a long-duration soak or a test of every browser/OS.",
+    "NetKeen CK5 was tested; CK6 was not included in this matrix.",
+    "RollbackNet resynchronized during startup (up to 11 times in a Duke serial run), then representative cases completed thousands of checksum checks without additional desyncs.",
+    "NetKeen frame counters come from different presentation implementations and the movement test is not a deterministic replay.",
+    "The short Doom run including emulator/game initialization remains about 3% slower than classic js-dos; gameplay is faster."
+  ]
+}

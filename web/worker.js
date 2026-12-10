@@ -48,12 +48,12 @@ function fsMkdirs(path) {
  * second (the "stutter" in music and sound effects). */
 let audioPtr = 0;
 let remoteViewer = false;
-function startAudioPump() {
+function startAudioPump(silent = false) {
   const tryStart = () => {
     const freq = Module._EMWORKER_AudioFreq();
     if (!freq) { setTimeout(tryStart, 500); return; }
     audioPtr = Module._EMWORKER_AudioBuffer();
-    postMessage({ type: 'audioinfo', freq });
+    if (!silent) postMessage({ type: 'audioinfo', freq });
     /* let this much accumulate before the first drain; it becomes the
      * standing cushion in the page-side queue that rides out worker stalls
      * and production shortfalls - it must exceed the burst amplitude */
@@ -91,8 +91,10 @@ function startAudioPump() {
       for (let burst = 0; burst < 4 && avail > 0; burst++) {
         const n = Math.min(avail, 4096);
         Module._EMWORKER_PullAudio(audioPtr, n);
-        const copy = new Int16Array(new Int16Array(heap.buffer, audioPtr, n * 2));
-        postMessage({ type: 'audio', buf: copy.buffer }, [copy.buffer]);
+        if (!silent) {
+          const copy = new Int16Array(new Int16Array(heap.buffer, audioPtr, n * 2));
+          postMessage({ type: 'audio', buf: copy.buffer }, [copy.buffer]);
+        }
         avail -= n;
       }
     }, 20);
@@ -168,6 +170,7 @@ onmessage = (e) => {
           }
         }
         let conf = m.conf || '';
+        if(m.localPortBase)Module._BROWSER_NET_SetPortBase(m.localPortBase);
         if (m.network) {
           const {mode,host,port,role} = m.network;
           const hosting=role==='host';
@@ -192,7 +195,7 @@ onmessage = (e) => {
           }
         }
         if(m.commands){fsMkdirs('/c');FS.chdir('/c');}
-        const args = ['-conf', '/dosbox-x.conf'];
+        const args = ['-fastlaunch', '-conf', '/dosbox-x.conf'];
         if (!m.commands && (m.mount || m.network?.mode === 'rollback')) args.push('-c', 'MOUNT C /c', '-c', 'C:');
         if (m.network) {
           const {mode,host,port,role} = m.network;
@@ -206,7 +209,8 @@ onmessage = (e) => {
           }
         }
         postMessage({ type: 'started' });
-        if (!m.noAudio && !remoteViewer) startAudioPump();
+        // Hidden copies still consume the mixer ring; only playback is muted.
+        if (!remoteViewer) startAudioPump(!!m.noAudio);
         Promise.resolve((typeof callMain === 'function' ? callMain : Module.callMain)(args)).then(()=>{guestExited=true;Module.__pauseAck?.();postMessage({type:'exited'});}).catch(err=>postMessage({type:'critical',line:String(err)}));
       } catch (err) {
         postMessage({ type: 'status', text: 'Start failed: ' + err });
@@ -235,6 +239,7 @@ onmessage = (e) => {
 
     case 'stats':
       postMessage({ type: 'stats', compiled: Module.__drcCount || 0,
+                    heapBytes: (Module.HEAPU8 || HEAPU8).byteLength,
                     failed: Module.__drcFail || 0, bail: Module.__drcBail || {}, ms: Module.__drcTime || 0,
                     path: Module.__drcPath || {},
                     smc: Module.__smc || {},

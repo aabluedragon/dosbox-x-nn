@@ -21,6 +21,8 @@ public:
         return std::shared_ptr<BrowserNet>(new BrowserNet(engine,port,mode));
     }
     bool StartSignaling(const std::string &config);
+    void PollSignaling();
+    void AllowPublicForwarding() { public_forward=true; }
     int AnswerOffer(uint32_t host,uint16_t port,const std::string &offer,uint8_t *out,size_t capacity);
     bool Feed(const IPaddress &source, const void *data, size_t size);
     int NetworkReceive(IPaddress &destination, void *data, size_t capacity);
@@ -40,8 +42,13 @@ private:
     uint16_t port;
     BrowserNetMode mode;
     std::atomic<unsigned> receive_turn{0};
+    std::shared_ptr<void> signaling_state;
+    bool public_forward=false;
 };
 bool BrowserNet_Attach(UDPsocket socket, uint16_t port, BrowserNetMode mode);
+// Reuse the configured game port when a native client joins a browser host.
+uint16_t BrowserNet_ClientPort(uint16_t port);
+void BrowserNet_PumpForwarder();
 int BrowserNet_UDPSend(UDPsocket socket, int channel, UDPpacket *packet);
 int BrowserNet_UDPRecv(UDPsocket socket, UDPpacket *packet);
 void BrowserNet_UDPClose(UDPsocket socket);
