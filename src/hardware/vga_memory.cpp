@@ -3044,7 +3044,7 @@ void POD_Save_VGA_Memory( std::ostream& stream )
 
 
 	// - pure data
-	if (!savestate_lean) { WRITE_POD_SIZE( vga.mem.linear, sizeof(uint8_t) * vga.mem.memsize); } /* RollbackNet: page by page */
+	if (!savestate_lean) { WRITE_POD_SIZE(vga.mem.linear,sizeof(uint8_t) * vga.mem.memsize); } /* RollbackNet: page by page */
 
 	//***************************************************
 	//***************************************************
@@ -3052,7 +3052,7 @@ void POD_Save_VGA_Memory( std::ostream& stream )
 	// static globals
 
 	// - pure struct data
-	WRITE_POD( &vgapages, vgapages );
+	WRITE_POD_RECORD(&vgapages,vgapages,NN_LAYOUT_ACED6283DD97);
 
 	// - static classes
 	//WRITE_POD( &vgaph, vgaph );
@@ -3067,7 +3067,7 @@ void POD_Load_VGA_Memory( std::istream& stream )
 
 
 	// - pure data
-	if (!savestate_lean) { READ_POD_SIZE( vga.mem.linear, sizeof(uint8_t) * vga.mem.memsize); }
+	if (!savestate_lean) { READ_POD_SIZE(vga.mem.linear,sizeof(uint8_t) * vga.mem.memsize); }
 
 	//***************************************************
 	//***************************************************
@@ -3075,7 +3075,7 @@ void POD_Load_VGA_Memory( std::istream& stream )
 	// static globals
 
 	// - pure struct data
-	READ_POD( &vgapages, vgapages );
+	READ_POD_RECORD(&vgapages,vgapages,NN_LAYOUT_ACED6283DD97);
 
 	// - static classes
 	//READ_POD( &vgaph, vgaph );

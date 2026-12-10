@@ -209,7 +209,7 @@ static struct {
     uint16_t last_released_y[MOUSE_BUTTONS];
     uint16_t last_pressed_x[MOUSE_BUTTONS];
     uint16_t last_pressed_y[MOUSE_BUTTONS];
-    pic_tickindex_t hidden_at;
+    pic_storage_t hidden_at;
     uint16_t last_scrolled_x;
     uint16_t last_scrolled_y;
     uint16_t hidden;
@@ -2980,7 +2980,7 @@ private:
 
 
 		// - near-pure data
-		WRITE_POD( &mouse, mouse );
+		WRITE_POD_RECORD(&mouse,mouse,NN_LAYOUT_64F2F651B076);
 
 		// - pure data
 		WRITE_POD( &gfxReg3CE, gfxReg3CE );
@@ -3022,7 +3022,7 @@ private:
 
 
 		// - near-pure data
-		READ_POD( &mouse, mouse );
+		READ_POD_RECORD(&mouse,mouse,NN_LAYOUT_64F2F651B076);
 
 
 		// - pure data

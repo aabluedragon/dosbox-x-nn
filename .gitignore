@@ -152,3 +152,8 @@ web/abuse/
 build-wasm/
 /build-android
 /build-ios
+
+/build-browsernet/
+/src/libdosbox_nn_browsernet.so
+/src/libdosbox_nn_browsernet.dylib
+/src/dosbox_nn_browsernet.dll

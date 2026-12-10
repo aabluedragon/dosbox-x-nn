@@ -149,6 +149,10 @@ bool UsesLinearRealModePointers()
 
 void SetStatusFromHostExceptions()
 {
+    // WebAssembly does not expose a host floating-point exception register.
+    // Its fenv header defines FE_ALL_EXCEPT as zero and omits these flags;
+    // guest exceptions detected by the FPU helpers still update fpu.sw.
+#if defined(FE_INVALID) && defined(FE_DIVBYZERO) && defined(FE_OVERFLOW) && defined(FE_UNDERFLOW) && defined(FE_INEXACT)
     const auto exceptions = std::fetestexcept(FE_ALL_EXCEPT);
 
     if (exceptions & FE_INVALID)   fpu.sw.IE = 1;
@@ -156,6 +160,7 @@ void SetStatusFromHostExceptions()
     if (exceptions & FE_OVERFLOW)  fpu.sw.OE = 1;
     if (exceptions & FE_UNDERFLOW) fpu.sw.UE = 1;
     if (exceptions & FE_INEXACT)   fpu.sw.PE = 1;
+#endif
 }
 
 uint16_t GetTag()

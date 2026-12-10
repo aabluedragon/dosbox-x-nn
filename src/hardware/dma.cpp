@@ -962,7 +962,7 @@ namespace
 					tms[lcv * 4 + c] = chan ? chan->transfer_mode : 0;
 				}
 			}
-			stream.write(reinterpret_cast<const char*>(tms), sizeof(tms));
+			NNState::Write(stream, tms, sizeof(tms), "tms");
 		}
 
 		void setBytes(std::istream& stream) override
@@ -986,8 +986,8 @@ namespace
 			READ_POD( &ems_board_mapping, ems_board_mapping );
 			/* (read, not peek: the save state file's zip stream can only be read; an older state ends here) */
 			uint8_t tms[8];
-			stream.read(reinterpret_cast<char*>(tms), sizeof(tms));
-			if( stream.gcount() != (std::streamsize)sizeof(tms) ) { stream.clear(); return; }
+			NNState::Read(stream, tms, sizeof(tms), "tms");
+			if( NNState::ReadCount(stream) != (std::streamsize)sizeof(tms) ) { stream.clear(); return; }
 			for( int lcv=0; lcv<2; lcv++ ) {
 				if( !DmaControllers[lcv] ) continue;
 				for( unsigned int c=0; c<4; c++ ) {

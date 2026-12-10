@@ -2855,10 +2855,10 @@ private:
 		SerializeGlobalPOD::getBytes(stream);
 
 		// - near-pure data
-		WRITE_POD( &memory, memory );
+		WRITE_POD_RECORD(&memory,memory,NN_LAYOUT_4E10AD9DD7CB);
 
 		// - static 'new' ptr
-		if (!savestate_lean) { WRITE_POD_SIZE( MemBase, memory.pages*4096 ); } /* RollbackNet keeps RAM page by page */
+		if (!savestate_lean) { WRITE_POD_SIZE(MemBase,memory.pages*4096); } /* RollbackNet keeps RAM page by page */
 
 		//***********************************************
 		//***********************************************
@@ -2873,8 +2873,8 @@ private:
 				WRITE_POD_SIZE( &m, sizeof(MemHandle) );
 			}
 		}
-		if (savestate_lean) { WRITE_POD_SIZE( &pagehandler_idx, memory.pages ); }
-		else { WRITE_POD( &pagehandler_idx, pagehandler_idx ); }
+		if (savestate_lean) { WRITE_POD_SIZE(&pagehandler_idx,memory.pages); }
+		else { WRITE_POD(&pagehandler_idx,pagehandler_idx); }
 	}
 
 	void setBytes(std::istream& stream) override
@@ -2894,10 +2894,18 @@ private:
 
 
 		// - near-pure data
-		READ_POD( &memory, memory );
+        if(savestate_portable) {
+            auto incoming=memory;
+            READ_POD_RECORD(&incoming,incoming,NN_LAYOUT_4E10AD9DD7CB);
+            if(incoming.pages!=memory.pages || incoming.handler_pages!=memory.handler_pages)
+                throw std::runtime_error("network snapshot RAM allocation differs");
+            memory=incoming;
+        } else {
+            READ_POD_RECORD(&memory,memory,NN_LAYOUT_4E10AD9DD7CB);
+        }
 
 		// - static 'new' ptr
-		if (!savestate_lean) { READ_POD_SIZE( MemBase, memory.pages*4096 ); }
+		if (!savestate_lean) { READ_POD_SIZE(MemBase,memory.pages*4096); }
 
 		//***********************************************
 		//***********************************************
@@ -2918,8 +2926,8 @@ private:
 				READ_POD_SIZE( &m, sizeof(MemHandle) );
 			}
 		}
-		if (savestate_lean) { READ_POD_SIZE( &pagehandler_idx, memory.pages ); }
-		else { READ_POD( &pagehandler_idx, pagehandler_idx ); }
+		if (savestate_lean) { READ_POD_SIZE(&pagehandler_idx,memory.pages); }
+		else { READ_POD(&pagehandler_idx,pagehandler_idx); }
 
 
 		for( unsigned int lcv=0; lcv<memory.pages; lcv++ ) {

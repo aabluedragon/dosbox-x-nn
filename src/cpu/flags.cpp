@@ -1213,11 +1213,11 @@ void DestroyConditionFlags(void) {
 void POD_Save_CPU_Flags( std::ostream& stream )
 {
 	// - pure data
-	WRITE_POD( &lflags, lflags );
+	WRITE_POD_RECORD(&lflags,lflags,NN_LAYOUT_A7BBE8A3F306);
 }
 
 void POD_Load_CPU_Flags( std::istream& stream )
 {
 	// - pure data
-	READ_POD( &lflags, lflags );
+	READ_POD_RECORD(&lflags,lflags,NN_LAYOUT_A7BBE8A3F306);
 }

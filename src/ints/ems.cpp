@@ -2189,9 +2189,9 @@ class SerializeEMS : public SerializeGlobalPOD
 public:
     SerializeEMS() : SerializeGlobalPOD("EMS")
     {
-        registerPOD(emm_handles);
-        registerPOD(emm_mappings);
-        registerPOD(emm_segmentmappings);
+        REGISTER_POD_RECORD(emm_handles,NN_LAYOUT_035C34865654);
+        REGISTER_POD_RECORD(emm_mappings,NN_LAYOUT_D972B97B7328);
+        REGISTER_POD_RECORD(emm_segmentmappings,NN_LAYOUT_D972B97B7328);
         registerPOD(GEMMIS_seg);
 		registerPOD(vcpi.enabled);
         registerPOD(vcpi.ems_handle);

@@ -473,7 +473,7 @@ void VGA_UnsetupAttr(void) {
 void POD_Save_VGA_Attr( std::ostream& stream )
 {
 	// - pure struct data
-	WRITE_POD( &vga.attr, vga.attr );
+	WRITE_POD_RECORD(&vga.attr,vga.attr,NN_LAYOUT_8557ADF8290D);
 
 
 	// no static globals found
@@ -483,7 +483,7 @@ void POD_Save_VGA_Attr( std::ostream& stream )
 void POD_Load_VGA_Attr( std::istream& stream )
 {
 	// - pure struct data
-	READ_POD( &vga.attr, vga.attr );
+	READ_POD_RECORD(&vga.attr,vga.attr,NN_LAYOUT_8557ADF8290D);
 
 
 	// no static globals found

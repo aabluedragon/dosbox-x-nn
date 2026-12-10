@@ -44,6 +44,10 @@
 #include <cassert>
 #include <cstring>
 #include <limits.h>
+#include "browsernet.h"
+#include <map>
+#include <deque>
+#include <algorithm>
 
 #ifdef NATIVESOCKETS
 #if defined(WIN32)
@@ -98,10 +102,126 @@ NETClientSocket::~NETClientSocket()
 	// nothing
 }
 
+#ifdef EMSCRIPTEN
+// The page establishes the reliable WebTransport/WebRTC serial channel first.
+class WebSerialClient final : public NETClientSocket {
+    UDPsocket socket = nullptr;
+    std::deque<uint8_t> bytes;
+    void Poll() {
+        isopen = BrowserNet_SocketOpen(socket);
+        uint8_t data[65535]; UDPpacket packet = {}; packet.data = data; packet.maxlen = sizeof(data);
+        while (BrowserNet_UDPRecv(socket,&packet) > 0) {
+            if (bytes.size() + packet.len > 4u*1024u*1024u) { isopen = false; break; }
+            bytes.insert(bytes.end(),data,data+packet.len);
+        }
+    }
+public:
+    WebSerialClient(const char *destination,uint16_t port) {
+        socket = BrowserNet_UDPOpen(0); IPaddress address = {};
+        SDLNet_ResolveHost(&address,destination,port); BrowserNet_UDPBind(socket,0,&address);
+        isopen = true;
+        // Announce the socket even if the native game sends its handshake first.
+        UDPpacket packet = {}; uint8_t dummy = 0; packet.data = &dummy;
+        BrowserNet_UDPSend(socket,0,&packet);
+    }
+    ~WebSerialClient() override { BrowserNet_UDPClose(socket); }
+    SocketState GetcharNonBlock(uint8_t &value) override {
+        Poll(); if (bytes.empty()) return isopen ? SocketState::Empty : SocketState::Closed;
+        value = bytes.front(); bytes.pop_front(); return SocketState::Good;
+    }
+    bool Putchar(uint8_t value) override { return SendArray(&value,1); }
+    bool SendArray(const uint8_t *data,size_t size) override {
+        if (!isopen || size > 65507) return false;
+        UDPpacket packet = {}; packet.data = const_cast<uint8_t *>(data); packet.len = int(size);
+        return BrowserNet_UDPSend(socket,0,&packet) == 1;
+    }
+    bool ReceiveArray(uint8_t *data,size_t &size) override {
+        Poll(); size_t n = std::min(size,bytes.size());
+        for (size_t i = 0; i < n; ++i) { data[i] = bytes.front(); bytes.pop_front(); }
+        size = n; return isopen;
+    }
+    bool GetRemoteAddressString(char *buffer) override { std::strcpy(buffer,"browser-peer"); return isopen; }
+};
+#endif
+
+#if defined(WITH_ENET_IMPLEMENTATION) && !defined(EMSCRIPTEN)
+namespace {
+std::map<ENetHost *,std::weak_ptr<BrowserNet>> serial_bridges;
+void serial_flush(ENetHost *host,BrowserNet &browser) {
+    uint8_t data[65535]; IPaddress ip = {};
+    for (unsigned i = 0; i < 256; ++i) {
+        int size = browser.NetworkReceive(ip,data,sizeof(data)); if (size <= 0) break;
+        ENetAddress address = {}; uint8_t *mapped = reinterpret_cast<uint8_t *>(&address.host);
+        mapped[10] = mapped[11] = 0xff; std::memcpy(mapped+12,&ip.host,4); address.port = SDL_SwapBE16(ip.port);
+        ENetBuffer buffer = {}; buffer.data = data; buffer.dataLength = size;
+        enet_socket_send(host->socket,&address,&buffer,1);
+    }
+}
+int ENET_CALLBACK serial_intercept(ENetHost *host,void *) {
+    auto found = serial_bridges.find(host); if (found == serial_bridges.end()) return 0;
+    auto browser = found->second.lock(); if (!browser) return 0;
+    const uint8_t *raw = reinterpret_cast<const uint8_t *>(&host->receivedAddress.host);
+    static const uint8_t mapped[12] = {0,0,0,0,0,0,0,0,0,0,255,255};
+    if (std::memcmp(raw,mapped,12) != 0) return 0;
+    IPaddress ip = {}; std::memcpy(&ip.host,raw+12,4); ip.port = SDL_SwapBE16(host->receivedAddress.port);
+    return browser->Feed(ip,host->receivedData,host->receivedDataLength) ? 1 : 0;
+}
+class BrowserSerialClient final : public NETClientSocket {
+    ENetHost *host;
+    std::shared_ptr<BrowserNet> browser;
+    uint32_t peer;
+    std::deque<uint8_t> bytes;
+    void Poll() {
+        ENetEvent event;
+        while (enet_host_service(host,&event,0) > 0) {
+            if (event.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(event.packet);
+            else if (event.type == ENET_EVENT_TYPE_CONNECT) enet_peer_disconnect_now(event.peer,0);
+        }
+        uint32_t other;
+        while ((other = browser->Accept()) != 0) browser->Disconnect(other);
+        uint8_t data[65535]; uint32_t source;
+        for (unsigned i = 0; i < 256; ++i) {
+            int size = browser->Receive(source,data,sizeof(data)); if (size <= 0) break;
+            if (source != peer) continue;
+            if (bytes.size() + size > 4u*1024u*1024u) { browser->Disconnect(peer); break; }
+            bytes.insert(bytes.end(),data,data+size);
+        }
+        serial_flush(host,*browser); isopen = browser->Alive(peer);
+    }
+public:
+    BrowserSerialClient(ENetHost *host,std::shared_ptr<BrowserNet> browser,uint32_t peer) : host(host),browser(std::move(browser)),peer(peer) { isopen = true; }
+    ~BrowserSerialClient() override { browser->Disconnect(peer); serial_bridges.erase(host); enet_host_destroy(host); }
+    SocketState GetcharNonBlock(uint8_t &value) override {
+        Poll(); if (bytes.empty()) return isopen ? SocketState::Empty : SocketState::Closed;
+        value = bytes.front(); bytes.pop_front(); return SocketState::Good;
+    }
+    bool Putchar(uint8_t value) override { return SendArray(&value,1); }
+    bool SendArray(const uint8_t *data,size_t size) override {
+        Poll(); if (!isopen || !browser->Send(peer,data,size)) return false;
+        serial_flush(host,*browser); return true;
+    }
+    bool ReceiveArray(uint8_t *data,size_t &size) override {
+        Poll(); size_t n = std::min(size,bytes.size());
+        for (size_t i = 0; i < n; ++i) { data[i] = bytes.front(); bytes.pop_front(); }
+        size = n; return isopen || n;
+    }
+    bool GetRemoteAddressString(char *buffer) override {
+        IPaddress address = {};
+        if (!browser->PeerAddress(peer,address)) { buffer[0] = 0; return false; }
+        const uint8_t *ip = reinterpret_cast<const uint8_t *>(&address.host);
+        std::snprintf(buffer,INET_ADDRSTRLEN,"%u.%u.%u.%u",ip[0],ip[1],ip[2],ip[3]); return isopen;
+    }
+};
+}
+#endif
+
 NETClientSocket *NETClientSocket::NETClientFactory(SocketTypesE socketType,
                                                    const char *destination,
                                                    uint16_t port)
 {
+#ifdef EMSCRIPTEN
+    if (socketType == SOCKET_TYPE_TCP || socketType == SOCKET_TYPE_ENET) return new WebSerialClient(destination,port);
+#endif
 	switch (socketType) {
 	case SOCKET_TYPE_TCP: return new TCPClientSocket(destination, port);
 
@@ -244,6 +364,10 @@ ENETServerSocket::ENETServerSocket(uint16_t port)
 	);
 	if (host) {
 		LOG_MSG("ENET: Server listening on port %d", port);
+#ifndef EMSCRIPTEN
+        browser = BrowserNet::Create(port,BrowserNetMode::Serial);
+        if (browser) { serial_bridges[host] = browser; host->intercept = serial_intercept; }
+#endif
 	} else {
 		LOG_MSG("ENET: Failed to create server on port %d", port);
 		assert(!isopen);
@@ -257,6 +381,9 @@ ENETServerSocket::~ENETServerSocket()
 	// We don't destroy 'host' after passing it to a client, it needs to live.
 	if (host && !nowClient) {
 		assert(isopen);
+#ifndef EMSCRIPTEN
+        serial_bridges.erase(host);
+#endif
 		enet_host_destroy(host);
 		host = nullptr;
 		LOG_MSG("ENET: Stopping the server on port %u", address.port);
@@ -278,6 +405,9 @@ static char *enet_address_to_string(const ENetAddress &address)
 
 NETClientSocket *ENETServerSocket::Accept()
 {
+#ifndef EMSCRIPTEN
+    if (browser) serial_flush(host,*browser);
+#endif
 	ENetEvent event;
 	while (enet_host_service(host, &event, 0) > 0) {
 		switch (event.type) {
@@ -286,6 +416,9 @@ NETClientSocket *ENETServerSocket::Accept()
 			LOG_MSG("ENET: Incoming connection from client %s:%u",
 			         enet_address_to_string(event.peer->address),
 			         event.peer->address.port);
+#ifndef EMSCRIPTEN
+            serial_bridges.erase(host); host->intercept = nullptr; browser.reset();
+#endif
 			nowClient = true;
 			return new ENETClientSocket(host);
 			break;
@@ -301,6 +434,13 @@ NETClientSocket *ENETServerSocket::Accept()
 		}
 	}
 
+#ifndef EMSCRIPTEN
+    if (browser) {
+        serial_flush(host,*browser);
+        uint32_t peer = browser->Accept();
+        if (peer) { nowClient = true; return new BrowserSerialClient(host,browser,peer); }
+    }
+#endif
 	return nullptr;
 }
 
@@ -962,7 +1102,7 @@ NETClientSocket *NamedPipeServerSocket::Accept()
  * the native socket, but both SDL_net 1.2 and 2 keep it right after the "ready" field of struct _UDPsocket. An 800x600
  * frame is a burst of a hundred datagrams and more; the default buffers (64 KB on Windows, 208 KB on Linux) dropped part
  * of it whenever the receiver was busy for a few milliseconds, and loss makes the host pace its video. */
-#ifdef NATIVESOCKETS
+#if defined(NATIVESOCKETS) && !defined(EMSCRIPTEN)
 void NetWrapper_WidenUdpBuffers(UDPsocket sock, int bytes)
 {
 	if (!sock) return;

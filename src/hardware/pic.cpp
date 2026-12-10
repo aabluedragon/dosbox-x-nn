@@ -228,7 +228,7 @@ void PIC_Controller::start_irq(uint8_t val){
 }
 
 struct PICEntry {
-    pic_tickindex_t index;
+    pic_storage_t index;
     Bitu value;
     PIC_EventHandler pic_event;
     PICEntry * next;
@@ -1293,19 +1293,19 @@ private:
             /* RollbackNet snapshot, same process: the event queue goes as it is (its pointers stay valid), at the
              * full precision the events run at; the timer handler list as below. */
             SerializeGlobalPOD::getBytes(stream);
-            stream.write(reinterpret_cast<const char*>(&PIC_Ticks), sizeof(PIC_Ticks) );
-            stream.write(reinterpret_cast<const char*>(&PIC_IRQCheck), sizeof(PIC_IRQCheck) );
-            stream.write(reinterpret_cast<const char*>(&PIC_IRQCheckPending), sizeof(PIC_IRQCheckPending) );
-            stream.write(reinterpret_cast<const char*>(&pics), sizeof(pics) );
-            stream.write(reinterpret_cast<const char*>(&pic_queue), sizeof(pic_queue) );
-            stream.write(reinterpret_cast<const char*>(&InEventService), sizeof(InEventService) );
-            stream.write(reinterpret_cast<const char*>(&srv_lag), sizeof(srv_lag) );
+            NNState::Write(stream, &PIC_Ticks, sizeof(PIC_Ticks), "&PIC_Ticks");
+            NNState::Write(stream, &PIC_IRQCheck, sizeof(PIC_IRQCheck), "&PIC_IRQCheck");
+            NNState::Write(stream, &PIC_IRQCheckPending, sizeof(PIC_IRQCheckPending), "&PIC_IRQCheckPending");
+            WRITE_POD_RECORD_SIZE(&pics,sizeof(pics),NN_LAYOUT_7A1378334AF1);
+            WRITE_POD_RECORD_SIZE(&pic_queue,sizeof(pic_queue),NN_LAYOUT_FB231A9FE12D);
+            NNState::Write(stream, &InEventService, sizeof(InEventService), "&InEventService");
+            NNState::Write(stream, &srv_lag, sizeof(srv_lag), "&srv_lag");
             uint16_t lean_tickers = 0;
             for (TickerBlock *t = firstticker; t != NULL; t = t->next) lean_tickers++;
-            stream.write(reinterpret_cast<const char*>(&lean_tickers), sizeof(lean_tickers) );
+            NNState::Write(stream, &lean_tickers, sizeof(lean_tickers), "&lean_tickers");
             for (TickerBlock *t = firstticker; t != NULL; t = t->next) {
                 const uint16_t idx = PIC_State_FindTimer( (Bitu) (t->handler) );
-                stream.write(reinterpret_cast<const char*>(&idx), sizeof(idx) );
+                NNState::Write(stream, &idx, sizeof(idx), "&idx");
             }
             return;
         }
@@ -1348,12 +1348,12 @@ private:
 
 
 				// - data
-        stream.write(reinterpret_cast<const char*>(&PIC_Ticks), sizeof(PIC_Ticks) );
-        stream.write(reinterpret_cast<const char*>(&PIC_IRQCheck), sizeof(PIC_IRQCheck) );
-        stream.write(reinterpret_cast<const char*>(&PIC_IRQCheckPending), sizeof(PIC_IRQCheckPending) );
+        NNState::Write(stream, &PIC_Ticks, sizeof(PIC_Ticks), "&PIC_Ticks");
+        NNState::Write(stream, &PIC_IRQCheck, sizeof(PIC_IRQCheck), "&PIC_IRQCheck");
+        NNState::Write(stream, &PIC_IRQCheckPending, sizeof(PIC_IRQCheckPending), "&PIC_IRQCheckPending");
 
 				// - data structs
-        stream.write(reinterpret_cast<const char*>(&pics), sizeof(pics) );
+        WRITE_POD_RECORD_SIZE(&pics,sizeof(pics),NN_LAYOUT_7A1378334AF1);
 
 
 				pic_free_idx = 0xffff;
@@ -1368,15 +1368,15 @@ private:
 					 * raw bytes makes the savestate file incompatible across
 					 * toolchains. Runtime keeps long double. */
 					double index_d = (double)pic_queue.entries[lcv].index;
-					stream.write(reinterpret_cast<const char*>(&index_d), sizeof(index_d) );
-					stream.write(reinterpret_cast<const char*>(&pic_queue.entries[lcv].value), sizeof(pic_queue.entries[lcv].value) );
+					NNState::Write(stream, &index_d, sizeof(index_d), "&index_d");
+					NNState::Write(stream, &pic_queue.entries[lcv].value, sizeof(pic_queue.entries[lcv].value), "&pic_queue.entries[lcv].value");
 
 					// - function ptr
 					event_idx = PIC_State_FindEvent( (Bitu) (pic_queue.entries[lcv].pic_event) );
-					stream.write(reinterpret_cast<const char*>(&event_idx), sizeof(event_idx) );
+					NNState::Write(stream, &event_idx, sizeof(event_idx), "&event_idx");
 
 					// - reloc ptr
-					stream.write(reinterpret_cast<const char*>(&pic_next_ptr[lcv]), sizeof(pic_next_ptr[lcv]) );
+					NNState::Write(stream, &pic_next_ptr[lcv], sizeof(pic_next_ptr[lcv]), "&pic_next_ptr[lcv]");
 
 
 					if( &pic_queue.entries[lcv] == pic_queue.free_entry ) pic_free_idx = lcv;
@@ -1384,37 +1384,37 @@ private:
 				}
 
 				// - reloc ptrs
-        stream.write(reinterpret_cast<const char*>(&pic_free_idx), sizeof(pic_free_idx) );
-        stream.write(reinterpret_cast<const char*>(&pic_next_idx), sizeof(pic_next_idx) );
+        NNState::Write(stream, &pic_free_idx, sizeof(pic_free_idx), "&pic_free_idx");
+        NNState::Write(stream, &pic_next_idx, sizeof(pic_next_idx), "&pic_next_idx");
 
 
 				// - data
-        stream.write(reinterpret_cast<const char*>(&InEventService), sizeof(InEventService) );
+        NNState::Write(stream, &InEventService, sizeof(InEventService), "&InEventService");
         {
             double srv_lag_d = (double)srv_lag; /* fixed-width on disk; see PICEntry.index above */
-            stream.write(reinterpret_cast<const char*>(&srv_lag_d), sizeof(srv_lag_d) );
+            NNState::Write(stream, &srv_lag_d, sizeof(srv_lag_d), "&srv_lag_d");
         }
 
 
 				// - reloc ptr
-        stream.write(reinterpret_cast<const char*>(&ticker_size), sizeof(ticker_size) );
+        NNState::Write(stream, &ticker_size, sizeof(ticker_size), "&ticker_size");
 
 				ticker_ptr = firstticker;
 				for( int lcv=0; lcv<ticker_size; lcv++ ) {
 					// - function ptr
 					ticker_handler_idx = PIC_State_FindTimer( (Bitu) (ticker_ptr->handler) );
-					stream.write(reinterpret_cast<const char*>(&ticker_handler_idx), sizeof(ticker_handler_idx) );
+					NNState::Write(stream, &ticker_handler_idx, sizeof(ticker_handler_idx), "&ticker_handler_idx");
 
 					// - reloc new ptr (leave alone)
-					//stream.write(reinterpret_cast<const char*>(&ticker_ptr->next), sizeof(ticker_ptr->next) );
+					//NNState::Write(stream, &ticker_ptr->next, sizeof(ticker_ptr->next), "&ticker_ptr->next");
 
 					ticker_ptr = ticker_ptr->next;
 				}
 
 
 				// - system (leave alone)
-        //stream.write(reinterpret_cast<const char*>(&PIC_benchstart), sizeof(PIC_benchstart) );
-        //stream.write(reinterpret_cast<const char*>(&PIC_tickstart), sizeof(PIC_tickstart) );
+        //NNState::Write(stream, &PIC_benchstart, sizeof(PIC_benchstart), "&PIC_benchstart");
+        //NNState::Write(stream, &PIC_tickstart, sizeof(PIC_tickstart), "&PIC_tickstart");
 
 				// - static (leave alone)
 				//test->saveState(stream);
@@ -1428,25 +1428,25 @@ private:
 
         if (savestate_lean) {
             SerializeGlobalPOD::setBytes(stream);
-            stream.read(reinterpret_cast<char*>(&PIC_Ticks), sizeof(PIC_Ticks) );
-            stream.read(reinterpret_cast<char*>(&PIC_IRQCheck), sizeof(PIC_IRQCheck) );
-            stream.read(reinterpret_cast<char*>(&PIC_IRQCheckPending), sizeof(PIC_IRQCheckPending) );
-            stream.read(reinterpret_cast<char*>(&pics), sizeof(pics) );
-            stream.read(reinterpret_cast<char*>(&pic_queue), sizeof(pic_queue) );
-            stream.read(reinterpret_cast<char*>(&InEventService), sizeof(InEventService) );
-            stream.read(reinterpret_cast<char*>(&srv_lag), sizeof(srv_lag) );
+            NNState::Read(stream, &PIC_Ticks, sizeof(PIC_Ticks), "&PIC_Ticks");
+            NNState::Read(stream, &PIC_IRQCheck, sizeof(PIC_IRQCheck), "&PIC_IRQCheck");
+            NNState::Read(stream, &PIC_IRQCheckPending, sizeof(PIC_IRQCheckPending), "&PIC_IRQCheckPending");
+            READ_POD_RECORD_SIZE(&pics,sizeof(pics),NN_LAYOUT_7A1378334AF1);
+            READ_POD_RECORD_SIZE(&pic_queue,sizeof(pic_queue),NN_LAYOUT_FB231A9FE12D);
+            NNState::Read(stream, &InEventService, sizeof(InEventService), "&InEventService");
+            NNState::Read(stream, &srv_lag, sizeof(srv_lag), "&srv_lag");
         }
         else {
         SerializeGlobalPOD::setBytes(stream);
 
 
 				// - data
-        stream.read(reinterpret_cast<char*>(&PIC_Ticks), sizeof(PIC_Ticks) );
-        stream.read(reinterpret_cast<char*>(&PIC_IRQCheck), sizeof(PIC_IRQCheck) );
-        stream.read(reinterpret_cast<char*>(&PIC_IRQCheckPending), sizeof(PIC_IRQCheckPending) );
+        NNState::Read(stream, &PIC_Ticks, sizeof(PIC_Ticks), "&PIC_Ticks");
+        NNState::Read(stream, &PIC_IRQCheck, sizeof(PIC_IRQCheck), "&PIC_IRQCheck");
+        NNState::Read(stream, &PIC_IRQCheckPending, sizeof(PIC_IRQCheckPending), "&PIC_IRQCheckPending");
 
 				// - data structs
-        stream.read(reinterpret_cast<char*>(&pics), sizeof(pics) );
+        READ_POD_RECORD_SIZE(&pics,sizeof(pics),NN_LAYOUT_7A1378334AF1);
 
 
 				for( int lcv=0; lcv<PIC_QUEUESIZE; lcv++ ) {
@@ -1455,18 +1455,18 @@ private:
 					// - data
 					/* Read .index as fixed 8-byte double (see save side). */
 					double index_d = 0.0;
-					stream.read(reinterpret_cast<char*>(&index_d), sizeof(index_d) );
+					NNState::Read(stream, &index_d, sizeof(index_d), "&index_d");
 					pic_queue.entries[lcv].index = (pic_tickindex_t)index_d;
-					stream.read(reinterpret_cast<char*>(&pic_queue.entries[lcv].value), sizeof(pic_queue.entries[lcv].value) );
+					NNState::Read(stream, &pic_queue.entries[lcv].value, sizeof(pic_queue.entries[lcv].value), "&pic_queue.entries[lcv].value");
 
 
 					// - function ptr
-					stream.read(reinterpret_cast<char*>(&event_idx), sizeof(event_idx) );
+					NNState::Read(stream, &event_idx, sizeof(event_idx), "&event_idx");
 					pic_queue.entries[lcv].pic_event = (PIC_EventHandler) PIC_State_IndexEvent( event_idx );
 
 
 					// - reloc ptr
-					stream.read(reinterpret_cast<char*>(&next_idx), sizeof(next_idx) );
+					NNState::Read(stream, &next_idx, sizeof(next_idx), "&next_idx");
 
 					pic_queue.entries[lcv].next = NULL;
 					if( next_idx != 0xffff )
@@ -1474,8 +1474,8 @@ private:
 				}
 
 				// - reloc ptrs
-        stream.read(reinterpret_cast<char*>(&free_idx), sizeof(free_idx) );
-        stream.read(reinterpret_cast<char*>(&next_idx), sizeof(next_idx) );
+        NNState::Read(stream, &free_idx, sizeof(free_idx), "&free_idx");
+        NNState::Read(stream, &next_idx, sizeof(next_idx), "&next_idx");
 
 				pic_queue.free_entry = NULL;
 				if( free_idx != 0xffff )
@@ -1487,10 +1487,10 @@ private:
 
 
 				// - data
-        stream.read(reinterpret_cast<char*>(&InEventService), sizeof(InEventService) );
+        NNState::Read(stream, &InEventService, sizeof(InEventService), "&InEventService");
         {
             double srv_lag_d = 0.0; /* fixed-width on disk; see PICEntry.index above */
-            stream.read(reinterpret_cast<char*>(&srv_lag_d), sizeof(srv_lag_d) );
+            NNState::Read(stream, &srv_lag_d, sizeof(srv_lag_d), "&srv_lag_d");
             srv_lag = (pic_tickindex_t)srv_lag_d;
         }
         } /* !savestate_lean */
@@ -1512,7 +1512,7 @@ private:
 
 
 				// - reloc ptr
-        stream.read(reinterpret_cast<char*>(&ticker_size), sizeof(ticker_size) );
+        NNState::Read(stream, &ticker_size, sizeof(ticker_size), "&ticker_size");
 
 				firstticker = NULL;
 				if( ticker_size ) {
@@ -1522,7 +1522,7 @@ private:
 						uint16_t ticker_idx;
 
 						// - function ptr
-						stream.read(reinterpret_cast<char*>(&ticker_idx), sizeof(ticker_idx) );
+						NNState::Read(stream, &ticker_idx, sizeof(ticker_idx), "&ticker_idx");
 						TIMER_TickHandler handler = (TIMER_TickHandler) PIC_State_IndexTimer( ticker_idx );
 
 						/* a handler missing from pic_state_timer_table saves as
@@ -1542,8 +1542,8 @@ private:
 
 
 				// - system (leave alone)
-        //stream.read(reinterpret_cast<char*>(&PIC_benchstart), sizeof(PIC_benchstart) );
-        //stream.read(reinterpret_cast<char*>(&PIC_tickstart), sizeof(PIC_tickstart) );
+        //NNState::Read(stream, &PIC_benchstart, sizeof(PIC_benchstart), "&PIC_benchstart");
+        //NNState::Read(stream, &PIC_tickstart, sizeof(PIC_tickstart), "&PIC_tickstart");
 
 				// - static (leave alone)
 				//test->loadState(stream);

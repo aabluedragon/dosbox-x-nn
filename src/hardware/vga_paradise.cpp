@@ -249,7 +249,7 @@ void POD_Save_VGA_Paradise( std::ostream& stream )
 
 
 	// - pure struct data
-	WRITE_POD( &pvga1a, pvga1a );
+	WRITE_POD_RECORD(&pvga1a,pvga1a,NN_LAYOUT_59A9CDA3C423);
 }
 
 
@@ -259,5 +259,5 @@ void POD_Load_VGA_Paradise( std::istream& stream )
 
 
 	// - pure struct data
-	READ_POD( &pvga1a, pvga1a );
+	READ_POD_RECORD(&pvga1a,pvga1a,NN_LAYOUT_59A9CDA3C423);
 }

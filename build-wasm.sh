@@ -31,12 +31,24 @@ if [ ! -d build-wasm/tree ]; then
 else
     git -C build-wasm/tree checkout --detach -f HEAD
 fi
+# Overlay the working source without sharing native build products.
+python3 - "$repo" <<'PYCODE'
+import pathlib,subprocess,sys,shutil
+root=pathlib.Path(sys.argv[1]); target=root/'build-wasm/tree'
+patch=subprocess.check_output(['git','diff','--binary','HEAD'],cwd=root)
+if patch: subprocess.run(['git','apply','--binary','-'],cwd=target,input=patch,check=True)
+for name in subprocess.check_output(['git','ls-files','--others','--exclude-standard','-z'],cwd=root).decode().split('\0'):
+    if not name: continue
+    source=root/name; destination=target/name
+    if source.is_file():
+        destination.parent.mkdir(parents=True,exist_ok=True); shutil.copy2(source,destination)
+PYCODE
 cd build-wasm/tree
 [ -f configure ] || ./autogen.sh
 top="$(pwd)"
 
-FLAGS="-flto -msimd128 -DEMSCRIPTEN=1 -s USE_ZLIB=1 -s USE_LIBPNG=1 -s USE_SDL=2 -s USE_SDL_NET=2"
-if [ ! -f Makefile ]; then
+FLAGS="-fwasm-exceptions -flto -msimd128 -DEMSCRIPTEN=1 -s USE_ZLIB=1 -s USE_LIBPNG=1 -s USE_SDL=2 -s USE_SDL_NET=2"
+if [ ! -f Makefile ] || [ "$(cat .nn-build-flags 2>/dev/null || true)" != "$FLAGS" ]; then
     CC=emcc CXX=em++ LD=emcc LD_CXX=em++ AR=emar RANLIB=emranlib \
     CFLAGS="$FLAGS" CXXFLAGS="$FLAGS" \
     LDFLAGS="-O3 -flto -msimd128 --profiling-funcs -sALLOW_TABLE_GROWTH $FLAGS \
@@ -48,9 +60,10 @@ if [ ! -f Makefile ]; then
         --disable-opengl --disable-mt32 --enable-emscripten --enable-force-menu-sdldraw \
         --disable-x11 --disable-avcodec --disable-libslirp --disable-libfluidsynth \
         --disable-freetype --disable-gamelink
+    printf '%s\n' "$FLAGS" > .nn-build-flags
 fi
 
-make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
+make -j"${BUILD_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc)}"
 cp src/dosbox-x "${repo}/web/dosbox-x.js"
 cp src/dosbox-x.wasm "${repo}/web/"
 echo "Deployed to web/. Serve it with web/serve.sh"

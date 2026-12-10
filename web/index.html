@@ -34,6 +34,21 @@
            border:1px solid #333;border-radius:6px;font:12px/1.4 ui-monospace,monospace;padding:8px"></textarea>
   <div><button id="confReset" style="margin-top:6px;background:#444">Reset to defaults</button></div>
 </details>
+<details style="padding:0 16px 8px">
+  <summary>Multiplayer</summary>
+  <p><label>Play mode <select id="netMode">
+    <option value="">Offline</option><option value="ipx">IPXNET</option>
+    <option value="streamnet">StreamNet</option><option value="rollback">RollbackNet</option>
+    <option value="serial">Serial nullmodem</option>
+  </select></label>
+  <label>Transport <select id="netTransport"><option value="webtransport">WebTransport</option><option value="webrtc">WebRTC</option></select></label></p>
+  <p><label>Host <input id="netUrl" placeholder="https://host:213" size="32"></label>
+  <label>Certificate SHA-256 <input id="netHash" size="66" autocomplete="off" spellcheck="false"></label></p>
+  <p>Copy the address and certificate fingerprint from WEBNET on the native host.
+     IPXNET and RollbackNet need the same game files on both sides. StreamNet runs the game on the host.
+     For nullmodem, configure the native host with sock:1.
+     RollbackNet runs the game on each participant and requires matching emulator settings.</p>
+</details>
 <div id="stage"><canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas></div>
 <div class="note">
   The emulator runs in a Web Worker; this page only draws frames, plays audio and forwards input.
@@ -115,6 +130,19 @@ const logRing = [];
 window.dosboxLog = (n = 50) => logRing.slice(-n).join('\n');
 
 /* ---- worker ---- */
+let network = null, networkSocket = 0, pendingNetwork = [], pendingNetworkBytes = 0;
+function deliverNetwork(packet) {
+  if (!networkSocket) {
+    if (pendingNetworkBytes + packet.length > 4*1024*1024 || pendingNetwork.length >= 2048) {
+      if (network?.mode === 'serial') { network.close(); setStatus('Serial connection receive queue is full.'); }
+      return;
+    }
+    pendingNetwork.push(packet); pendingNetworkBytes += packet.length; return;
+  }
+  const data = packet.slice().buffer;
+  worker.postMessage({type:'network-receive',id:networkSocket,data},[data]);
+}
+window.addEventListener('pagehide',()=>network?.close());
 const worker = new Worker('worker.js');
 const offscreen = canvas.transferControlToOffscreen();
 worker.postMessage({ type: 'init', canvas: offscreen }, [offscreen]);
@@ -126,6 +154,25 @@ window.dosboxStats = () => new Promise(res => { statsResolve = res; worker.postM
 worker.onmessage = (e) => {
   const m = e.data;
   switch (m.type) {
+    case 'network-open':
+      if (!network || network.closed) { worker.postMessage({type:'network-disconnected',id:m.id}); break; }
+      if (networkSocket && networkSocket !== m.id) { setStatus('This browser session already has a multiplayer connection.'); break; }
+      networkSocket = m.id;
+      for (const packet of pendingNetwork) deliverNetwork(packet);
+      pendingNetwork = []; pendingNetworkBytes = 0;
+      break;
+    case 'network-overflow':
+      if (network?.mode === 'serial') { network.close(); worker.postMessage({type:'network-disconnected',id:m.id}); setStatus('Serial receive queue is full; connection closed.'); }
+      break;
+    case 'network-send':
+      if (network && !network.send(new Uint8Array(m.data)) && network.mode === 'serial') {
+        worker.postMessage({type:'network-disconnected',id:m.id});
+        setStatus('Serial connection send failed.');
+      }
+      break;
+    case 'network-close':
+      if (networkSocket === m.id) { network?.close(); networkSocket = 0; }
+      break;
     case 'ready':
       setStatus('Engine ready. Pick a folder to mount as C:, or start empty.');
       pickBtn.disabled = false;
@@ -356,13 +403,33 @@ async function collectDirHandle(handle, prefix, out, stats) {
   }
 }
 
-function startDOSBox(files) {
-  started = true;
-  pickBtn.disabled = true;
-  startEmptyBtn.disabled = true;
-  confText.readOnly = true;
-  const transfers = files ? files.map(f => f.data) : [];
-  worker.postMessage({ type: 'start', conf: confText.value, mount: !!files, files }, transfers);
+async function startDOSBox(files) {
+  if (started) return;
+  started = true; pickBtn.disabled = true; startEmptyBtn.disabled = true;
+  try {
+    let connection = null;
+    const mode = document.getElementById('netMode').value;
+    if (mode) {
+      const url = new URL(document.getElementById('netUrl').value);
+      const port = Number(url.port || 443);
+      if (url.protocol !== 'https:' || !port || port > 65535 || !/^[a-z0-9.-]+$/i.test(url.hostname)) throw new Error('Enter https://host:port with an IPv4 address or hostname.');
+      setStatus('Connecting to multiplayer host…');
+      const {connectBrowserNet} = await import('./browsernet.js');
+      network = await connectBrowserNet({url:url.href,mode,
+        transport:document.getElementById('netTransport').value,
+        certificateHash:document.getElementById('netHash').value,
+        onPacket:deliverNetwork,onClose:error=>{ worker.postMessage({type:'network-disconnected',id:networkSocket}); setStatus('Multiplayer disconnected: '+error.message); }});
+      connection = {mode,host:url.hostname,port};
+    }
+    confText.readOnly = true;
+    document.querySelectorAll('#netMode,#netTransport,#netUrl,#netHash').forEach(el=>el.disabled=true);
+    const transfers = files ? files.map(f => f.data) : [];
+    worker.postMessage({ type: 'start', conf: confText.value, mount: !!files, files, network:connection }, transfers);
+  } catch (error) {
+    network?.close(); network = null; pendingNetwork = []; pendingNetworkBytes = 0; networkSocket = 0;
+    started = false; pickBtn.disabled = false; startEmptyBtn.disabled = false;
+    setStatus('Could not start: '+error.message);
+  }
 }
 
 pickBtn.addEventListener('click', async () => {

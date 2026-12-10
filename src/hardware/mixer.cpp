@@ -1476,16 +1476,16 @@ private:
 		const uint32_t magic = 0x58494D52u; /* "RMIX" */
 		uint32_t count = 0;
 		for (MixerChannel *c = mixer.channels; c != NULL; c = c->next) count++;
-		stream.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
-		stream.write(reinterpret_cast<const char*>(&count), sizeof(count));
+		NNState::Write(stream, &magic, sizeof(magic), "&magic");
+		NNState::Write(stream, &count, sizeof(count), "&count");
 		for (MixerChannel *c = mixer.channels; c != NULL; c = c->next) {
 			const std::string nm = (c->name != NULL) ? std::string(c->name).substr(0, 255) : std::string();
 			const uint8_t nl = (uint8_t)nm.size();
 			const uint32_t v[5] = { (uint32_t)c->freq_n, (uint32_t)c->freq_d_orig, (uint32_t)c->freq_nslew_want,
 				(uint32_t)c->lowpass_freq, (uint32_t)c->lowpass_order };
-			stream.write(reinterpret_cast<const char*>(&nl), 1);
-			stream.write(nm.data(), nl);
-			stream.write(reinterpret_cast<const char*>(v), sizeof(v));
+			NNState::Write(stream, &nl, 1, "&nl");
+			NNState::Write(stream, nm.data(), nl, "nm.data()");
+			NNState::Write(stream, v, sizeof(v), "v");
 		}
 	}
 
@@ -1508,18 +1508,18 @@ private:
 		POD_Load_Tandy_Sound(stream);
 		{   /* the channels' rates and filters (see getBytes; read, not peek: the save file's zip stream) */
 			uint32_t magic = 0, count = 0;
-			stream.read(reinterpret_cast<char*>(&magic), sizeof(magic));
-			if (stream.gcount() == (std::streamsize)sizeof(magic) && magic == 0x58494D52u) {
-				stream.read(reinterpret_cast<char*>(&count), sizeof(count));
+			NNState::Read(stream, &magic, sizeof(magic), "&magic");
+			if (NNState::ReadCount(stream) == (std::streamsize)sizeof(magic) && magic == 0x58494D52u) {
+				NNState::Read(stream, &count, sizeof(count), "&count");
 				for (uint32_t i = 0; i < count && i < 256u && stream.good(); i++) {
 					uint8_t nl = 0;
 					char nm[256];
 					uint32_t v[5] = {0, 0, 0, 0, 0};
-					stream.read(reinterpret_cast<char*>(&nl), 1);
-					stream.read(nm, nl);
+					NNState::Read(stream, &nl, 1, "&nl");
+					NNState::Read(stream, nm, nl, "nm");
 					nm[nl] = 0;
-					stream.read(reinterpret_cast<char*>(v), sizeof(v));
-					if (!stream.good() && stream.gcount() != (std::streamsize)sizeof(v)) break;
+					NNState::Read(stream, v, sizeof(v), "v");
+					if (!stream.good() && NNState::ReadCount(stream) != (std::streamsize)sizeof(v)) break;
 					for (MixerChannel *c = mixer.channels; c != NULL; c = c->next) {
 						if (c->name == NULL || strcmp(c->name, nm) != 0) continue;
 						if (v[0] != 0 && v[1] != 0) c->SetFreq(v[0], v[1]);

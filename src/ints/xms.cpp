@@ -1066,7 +1066,7 @@ class SerializeXMS : public SerializeGlobalPOD
 public:
     SerializeXMS() : SerializeGlobalPOD("XMS")
     {
-        registerPOD(xms_handles);
+        REGISTER_POD_RECORD(xms_handles,NN_LAYOUT_1B2FA8AACF66);
     }
 } dummy;
 }

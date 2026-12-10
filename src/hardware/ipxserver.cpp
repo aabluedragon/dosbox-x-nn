@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ipx.h"
+#include "browsernet.h"
 
 IPaddress ipxServerIp;  // IPAddress for server's listening port
 UDPsocket ipxServerSocket;  // Listening server socket
@@ -92,7 +93,7 @@ static void sendIPXPacket(uint8_t *buffer, int16_t bufSize) {
 		for(i=0;i<SOCKETTABLESIZE;i++) {
 			if(connBuffer[i].connected && ((ipconnguest[i].host != srchost)||(ipconnguest[i].port!=srcport))) {
 				outPacket.address = ipconn[i];
-				result = SDLNet_UDP_Send(ipxServerSocket,-1,&outPacket);
+				result = BrowserNet_UDPSend(ipxServerSocket,-1,&outPacket);
 				if(result == 0) {
 					LOG_MSG("IPXSERVER: %s", SDLNet_GetError());
 					continue;
@@ -105,7 +106,7 @@ static void sendIPXPacket(uint8_t *buffer, int16_t bufSize) {
 		for(i=0;i<SOCKETTABLESIZE;i++) {
 			if((connBuffer[i].connected) && (ipconnguest[i].host == desthost) && (ipconnguest[i].port == destport)) {
 				outPacket.address = ipconn[i];
-				result = SDLNet_UDP_Send(ipxServerSocket,-1,&outPacket);
+				result = BrowserNet_UDPSend(ipxServerSocket,-1,&outPacket);
 				if(result == 0) {
 					LOG_MSG("IPXSERVER: %s", SDLNet_GetError());
 					continue;
@@ -153,7 +154,7 @@ static void ackClient(IPaddress clientAddr,bool extAck,PackedIP *guestmac) {
 	regPacket.maxlen = sizeof(regHeader);
 	regPacket.address = clientAddr;
 	// Send registration string to client.  If client doesn't get this, client will not be registered
-	SDLNet_UDP_Send(ipxServerSocket,-1,&regPacket);
+	BrowserNet_UDPSend(ipxServerSocket,-1,&regPacket);
 }
 
 static void IPX_ServerLoop() {
@@ -171,10 +172,13 @@ static void IPX_ServerLoop() {
 	inPacket.maxlen = sizeof(inBuffer);
 
 
-	result = SDLNet_UDP_Recv(ipxServerSocket, &inPacket);
+    for (unsigned peer = 0; peer < SOCKETTABLESIZE; ++peer)
+        if (connBuffer[peer].connected && !BrowserNet_PeerAlive(ipxServerSocket,ipconn[peer])) connBuffer[peer].connected = false;
+	result = BrowserNet_UDPRecv(ipxServerSocket, &inPacket);
+    if (result > 0 && inPacket.len < int(sizeof(IPXHeader))) return;
 	/* NukemNet: a server started with env NN_RP_LOCAL_ONLY (the link between the copies of an IPX-over-StreamNet game,
 	 * which all run on the host's computer) takes nothing from outside it. */
-	if (result != 0 && ipxServerLocalOnly) {
+	if (result != 0 && ipxServerLocalOnly && !BrowserNet_IsVirtual(inPacket.address)) {
 		const uint8_t *h = (const uint8_t*)&inPacket.address.host;   /* network byte order */
 		if (!(h[0] == 127 && h[1] == 0 && h[2] == 0 && h[3] == 1)) return;
 	}
@@ -235,7 +239,7 @@ static void IPX_ServerLoop() {
 
 void IPX_StopServer() {
 	TIMER_DelTickHandler(&IPX_ServerLoop);
-	SDLNet_UDP_Close(ipxServerSocket);
+	BrowserNet_UDPClose(ipxServerSocket);
 }
 
 bool IPX_StartServer(uint16_t portnum) {
@@ -245,6 +249,7 @@ bool IPX_StartServer(uint16_t portnum) {
 		//serverSocketSet = SDLNet_AllocSocketSet(SOCKETTABLESIZE);
 		ipxServerSocket = SDLNet_UDP_Open(portnum);
 		if(!ipxServerSocket) return false;
+        BrowserNet_Attach(ipxServerSocket,portnum,BrowserNetMode::Ipx);
 		{
 			const char *local = getenv("NN_RP_LOCAL_ONLY");
 			ipxServerLocalOnly = local != NULL && local[0] != 0 && local[0] != '0';

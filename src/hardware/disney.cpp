@@ -506,7 +506,7 @@ void POD_Save_Disney( std::ostream& stream )
 	// *******************************************
 
 	// - near-pure struct data
-	WRITE_POD( &disney, disney );
+	WRITE_POD_RECORD(&disney,disney,NN_LAYOUT_107EA6143A15);
 
 
 
@@ -554,7 +554,7 @@ void POD_Load_Disney( std::istream& stream )
 	//*******************************************
 
 	// - near-pure struct data
-	READ_POD( &disney, disney );
+	READ_POD_RECORD(&disney,disney,NN_LAYOUT_107EA6143A15);
 
 
 

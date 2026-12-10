@@ -2799,6 +2799,31 @@ public:
     {
         registerPOD(fpu);
     }
+    void getBytes(std::ostream& stream) override {
+#if C_FPU
+        if(savestate_portable) {
+            uint8_t before[512],image[512];
+            for(unsigned i=0;i<512;i++)before[i]=mem_readb(0x500+i);
+            CPU_FXSAVE(0x500);
+            for(unsigned i=0;i<512;i++) {image[i]=mem_readb(0x500+i);mem_writeb(0x500+i,before[i]);}
+            NNState::Write(stream,image,sizeof(image),"architectural x87/SSE state");return;
+        }
+#endif
+        SerializeGlobalPOD::getBytes(stream);
+    }
+    void setBytes(std::istream& stream) override {
+#if C_FPU
+        if(savestate_portable) {
+            uint8_t before[512],image[512];
+            NNState::Read(stream,image,sizeof(image),"architectural x87/SSE state");
+            for(unsigned i=0;i<512;i++) {before[i]=mem_readb(0x500+i);mem_writeb(0x500+i,image[i]);}
+            CPU_FXRSTOR(0x500);
+            for(unsigned i=0;i<512;i++)mem_writeb(0x500+i,before[i]);
+            return;
+        }
+#endif
+        SerializeGlobalPOD::setBytes(stream);
+    }
 } dummy;
 }
 

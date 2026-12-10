@@ -1030,8 +1030,8 @@ void POD_Save_VGA_Tseng( std::ostream& stream )
 
 
 	// - pure struct data
-	WRITE_POD( &et4k, et4k );
-	WRITE_POD( &et3k, et3k );
+	WRITE_POD_RECORD(&et4k,et4k,NN_LAYOUT_094F502F9769);
+	WRITE_POD_RECORD(&et3k,et3k,NN_LAYOUT_366825117818);
 }
 
 
@@ -1041,6 +1041,6 @@ void POD_Load_VGA_Tseng( std::istream& stream )
 
 
 	// - pure struct data
-	READ_POD( &et4k, et4k );
-	READ_POD( &et3k, et3k );
+	READ_POD_RECORD(&et4k,et4k,NN_LAYOUT_094F502F9769);
+	READ_POD_RECORD(&et3k,et3k,NN_LAYOUT_366825117818);
 }

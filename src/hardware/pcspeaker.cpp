@@ -70,7 +70,7 @@ typedef struct {
 pic_tickindex_t SPKR_SPEED = 1.0;
 
 struct DelayEntry {
-	pic_tickindex_t index;
+	pic_storage_t index;
 	bool output_level;
 };
 
@@ -82,17 +82,17 @@ static struct {
 	bool  pit_output_enabled;
 	bool  pit_clock_gate_enabled;
 	bool  pit_output_level;
-	pic_tickindex_t pit_new_max,pit_new_half;
-	pic_tickindex_t pit_max,pit_half;
-	pic_tickindex_t pit_index;
+	pic_storage_t pit_new_max,pit_new_half;
+	pic_storage_t pit_max,pit_half;
+	pic_storage_t pit_index;
 	bool  pit_mode1_waiting_for_counter;
 	bool  pit_mode1_waiting_for_trigger;
-	pic_tickindex_t pit_mode1_pending_max;
+	pic_storage_t pit_mode1_pending_max;
 
 	bool  pit_mode3_counting;
-	pic_tickindex_t volwant,volcur;
+	pic_storage_t volwant,volcur;
 	Bitu last_ticks;
-	pic_tickindex_t last_index;
+	pic_storage_t last_index;
 	Bitu minimum_counter;
 	DelayEntry entries[SPKR_ENTRIES];
 	Bitu used;
@@ -697,7 +697,7 @@ static void PCSPEAKER_CallBack(Bitu len) {
         }
 
         LOG(LOG_MISC,LOG_DEBUG)("PC speaker queue render, %u entries left, %u rendered",(unsigned int)spkr.used,(unsigned int)pos);
-        LOG(LOG_MISC,LOG_DEBUG)("Next entry waits for index %.3f, stopped at %.3f",spkr.entries[0].index,sample_base);
+        LOG(LOG_MISC,LOG_DEBUG)("Next entry waits for index %.3f, stopped at %.3f",static_cast<double>(spkr.entries[0].index),sample_base);
 	}
 }
 class PCSPEAKER:public Module_base {
@@ -798,7 +798,7 @@ void POD_Save_PCSpeaker( std::ostream& stream )
 	//*******************************************
 
 	// - near-pure data
-	WRITE_POD( &spkr, spkr );
+	WRITE_POD_RECORD(&spkr,spkr,NN_LAYOUT_84A94259B9F3);
 
 	//*******************************************
 	//*******************************************
@@ -839,7 +839,7 @@ void POD_Load_PCSpeaker( std::istream& stream )
 	//*******************************************
 
 	// - near-pure data
-	READ_POD( &spkr, spkr );
+	READ_POD_RECORD(&spkr,spkr,NN_LAYOUT_84A94259B9F3);
 
 	//*******************************************
 	//*******************************************

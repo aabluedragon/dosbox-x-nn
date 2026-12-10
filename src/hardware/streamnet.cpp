@@ -52,6 +52,7 @@
 
 #include "dosbox.h"
 #include "streamnet.h"
+#include "browsernet.h"
 #include "remoteplay.h"
 
 /* Fast path flag. Defined unconditionally so that the keyboard/mouse code does
@@ -179,7 +180,7 @@ static void STREAMNET_ClearHostVolumeLabels(void) {
 #define STREAMNET_MAX_EVENT_SIZE 18u     /* the largest an encoded event can get */
 #define STREAMNET_MAX_FRAME_EVENTS 64u   /* so that one frame always fits a datagram */
 #define STREAMNET_MAGIC          0x4E495844u /* "DXIN" */
-#define STREAMNET_PROTOVER       1u
+#define STREAMNET_PROTOVER       2u
 
 /* Save state hand-off */
 #define STREAMNET_STATE_CHUNK    1024u
@@ -597,7 +598,7 @@ static bool STREAMNET_SendRawNow(const IPaddress &addr,const uint8_t *data,size_
     streamnet_sendpkt->address = addr;
 
     /* channel -1 means "use the address stored in the packet" */
-    return SDLNet_UDP_Send(streamnet_socket,-1,streamnet_sendpkt) != 0;
+    return BrowserNet_UDPSend(streamnet_socket,-1,streamnet_sendpkt) != 0;
 }
 
 /* Send to every peer except ourselves, and except "skip" if given. A client
@@ -1204,59 +1205,16 @@ private:
 };
 
 static bool STREAMNET_SnapshotState(std::vector<uint8_t> &out) {
-    const std::string path = STREAMNET_TempStatePath();
-
-    out.clear();
-    remove(path.c_str());
-
-    try {
-        StreamNetSaveStateOverride ov(path,false);
-        SaveState::instance().save(0);
+    std::string error;
+    if(!SaveState::instance().savePortable(out,error)) {
+        LOG_MSG("STREAMNET: unable to save portable machine state: %s",error.c_str());return false;
     }
-    catch (const SaveState::Error &err) {
-        LOG_MSG("STREAMNET: unable to save emulator state: %s",err.c_str());
-        return false;
-    }
-
-    FILE *fp = fopen(path.c_str(),"rb");
-    if (fp == NULL) {
-        LOG_MSG("STREAMNET: emulator state was not written to %s",path.c_str());
-        return false;
-    }
-
-    uint8_t buf[16384];
-    size_t n;
-    while ((n = fread(buf,1,sizeof(buf),fp)) > 0)
-        out.insert(out.end(),buf,buf+n);
-    fclose(fp);
-    remove(path.c_str());
-
-    if (out.empty()) {
-        LOG_MSG("STREAMNET: emulator state is empty");
-        return false;
-    }
-
-    LOG_MSG("STREAMNET: emulator state snapshot is %lu bytes",(unsigned long)out.size());
+    LOG_MSG("STREAMNET: portable emulator state snapshot is %lu bytes",(unsigned long)out.size());
     return true;
 }
 
 static bool STREAMNET_ApplyStateSnapshot(const std::vector<uint8_t> &in) {
     if (in.empty()) return false;
-
-    const std::string path = STREAMNET_TempStatePath();
-
-    FILE *fp = fopen(path.c_str(),"wb");
-    if (fp == NULL) {
-        LOG_MSG("STREAMNET: cannot write %s: %s",path.c_str(),strerror(errno));
-        return false;
-    }
-    const size_t written = fwrite(&in[0],1,in.size(),fp);
-    fclose(fp);
-    if (written != in.size()) {
-        LOG_MSG("STREAMNET: short write while storing the received emulator state");
-        remove(path.c_str());
-        return false;
-    }
 
     bool ok = true;
     if (streamnet_have_pending_vga) {    /* (before the load too: see RB_LoadResyncState) */
@@ -1264,13 +1222,13 @@ static bool STREAMNET_ApplyStateSnapshot(const std::vector<uint8_t> &in) {
         vga_mode_time_base = streamnet_pending_vga_base;
         vga_mode_frames_since_time_base = (int)streamnet_pending_vga_frames;
     }
-    try {
-        StreamNetSaveStateOverride ov(path,true);
-        SaveState::instance().load(0);
-    }
-    catch (const SaveState::Error &err) {
-        LOG_MSG("STREAMNET: unable to load the received emulator state: %s",err.c_str());
-        ok = false;
+    {
+        const bool keep=savestate_keep_local_drives;
+        savestate_keep_local_drives=true;
+        std::string error;
+        ok=SaveState::instance().loadPortable(in,error);
+        savestate_keep_local_drives=keep;
+        if(!ok)LOG_MSG("STREAMNET: unable to load portable emulator state: %s",error.c_str());
     }
 
 #if defined(USE_TTF)
@@ -1302,7 +1260,6 @@ static bool STREAMNET_ApplyStateSnapshot(const std::vector<uint8_t> &in) {
         vga_mode_frames_since_time_base = (int)streamnet_pending_vga_frames;
         streamnet_have_pending_vga = false;
     }
-    remove(path.c_str());
     return ok;
 }
 
@@ -1932,7 +1889,7 @@ static bool STREAMNET_ReceiveState(std::vector<uint8_t> &state,uint32_t total,vo
 
         for (;;) {
             if (streamnet_socket == NULL) return false;
-            if (SDLNet_UDP_Recv(streamnet_socket,streamnet_recvpkt) <= 0) break;
+            if (BrowserNet_UDPRecv(streamnet_socket,streamnet_recvpkt) <= 0) break;
             if (!STREAMNET_SameAddr(streamnet_recvpkt->address,streamnet_server_addr)) continue;   /* (the server's only) */
 
             StreamNetReader r((const uint8_t*)streamnet_recvpkt->data,(size_t)streamnet_recvpkt->len);
@@ -2077,7 +2034,7 @@ static void STREAMNET_CloseLink(const char *reason,bool notify_peers) {
     STREAMNET_EndSession(reason,notify_peers);
 
     if (streamnet_socket != NULL) {
-        SDLNet_UDP_Close(streamnet_socket);
+        BrowserNet_UDPClose(streamnet_socket);
         streamnet_socket = NULL;
     }
 
@@ -2611,7 +2568,7 @@ static void STREAMNET_PollSocket(void) {
 
     /* Bound the amount of work per call so a flood cannot lock us up. */
     for (unsigned i=0;i < 256;i++) {
-        const int got = SDLNet_UDP_Recv(streamnet_socket,streamnet_recvpkt);
+        const int got = BrowserNet_UDPRecv(streamnet_socket,streamnet_recvpkt);
         if (got <= 0) break;
         STREAMNET_HandlePacket(streamnet_recvpkt->address,
             (const uint8_t*)streamnet_recvpkt->data,(size_t)streamnet_recvpkt->len);
@@ -2693,6 +2650,7 @@ static bool STREAMNET_StartServer(uint16_t port) {
 
     if (!STREAMNET_OpenSocket(port)) return false;
 
+    BrowserNet_Attach(streamnet_socket,port,streamnet_rollback ? BrowserNetMode::Rollback : BrowserNetMode::Streamnet);
     streamnet_is_server = true;
     streamnet_link_up = true;
     streamnet_selfid = 0;
@@ -2718,7 +2676,7 @@ static bool STREAMNET_Connect(const char *host,uint16_t port,std::string &errmsg
 
     if (SDLNet_ResolveHost(&streamnet_server_addr,host,port) != 0) {
         errmsg = "unable to resolve the server address";
-        SDLNet_UDP_Close(streamnet_socket);
+        BrowserNet_UDPClose(streamnet_socket);
         streamnet_socket = NULL;
         return false;
     }
@@ -2759,7 +2717,7 @@ static bool STREAMNET_Connect(const char *host,uint16_t port,std::string &errmsg
 
         const uint32_t round = GetTicks();
         while (!welcomed && (GetTicks() - round) < 250u) {
-            if (SDLNet_UDP_Recv(streamnet_socket,streamnet_recvpkt) > 0 && STREAMNET_SameAddr(streamnet_recvpkt->address,streamnet_server_addr)) {
+            if (BrowserNet_UDPRecv(streamnet_socket,streamnet_recvpkt) > 0 && STREAMNET_SameAddr(streamnet_recvpkt->address,streamnet_server_addr)) {
                 StreamNetReader r((const uint8_t*)streamnet_recvpkt->data,(size_t)streamnet_recvpkt->len);
                 if (r.u32() == STREAMNET_MAGIC && r.u8() == (uint8_t)STREAMNET_PROTOVER) {
                     const uint8_t type = r.u8();
@@ -3415,6 +3373,14 @@ static void RBT_Stop(void) {
 /* Guest RAM equals its copy now (RB_InitRegions): protect all of it. */
 static void RBT_Start(uint8_t *base, size_t bytes) {
     RBT_Stop();
+#if C_EMSCRIPTEN
+    // WebAssembly cannot protect individual pages of its linear memory.
+    // Emscripten's mprotect/sigaction stubs can report success without ever
+    // delivering write faults, leaving hashes and rollback undo pages stale.
+    // Use the existing full comparison path for browser snapshots.
+    (void)base; (void)bytes;
+    return;
+#endif
     const char *off = getenv("NN_RB_NOTRACK");
     if ((off != NULL && *off) || base == NULL || bytes == 0) return;
 #if defined(WIN32)
@@ -5006,7 +4972,7 @@ static bool RBC_Send(const IPaddress &to, const uint8_t *data, size_t len) {
     memcpy(rbc_out->data, data, len);
     rbc_out->len = (int)len;
     rbc_out->address = to;
-    return SDLNet_UDP_Send(rbc_sock, -1, rbc_out) != 0;
+    return BrowserNet_UDPSend(rbc_sock, -1, rbc_out) != 0;
 }
 
 static void RBC_BeginPacket(StreamNetWriter &w, uint8_t type) {
@@ -5023,7 +4989,7 @@ static void RBC_Dispatch(void);
 static void RBC_Poll(unsigned int wait_ms = 0) {
     if (rbc_sock == NULL) return;
     if (wait_ms && rbc_set != NULL) SDLNet_CheckSockets(rbc_set, wait_ms);
-    while (SDLNet_UDP_Recv(rbc_sock, rbc_in) > 0) RBC_Dispatch();
+    while (BrowserNet_UDPRecv(rbc_sock, rbc_in) > 0) RBC_Dispatch();
 }
 
 /* Leader: the followers know it is there (a follower gives up after a long silence). */
@@ -6341,7 +6307,7 @@ static void RB_UploadSyncFiles(void) {
                 if (n == 0) break;
             }
         }
-        while (SDLNet_UDP_Recv(streamnet_socket, streamnet_recvpkt) > 0) {
+        while (BrowserNet_UDPRecv(streamnet_socket, streamnet_recvpkt) > 0) {
             StreamNetReader r((const uint8_t*)streamnet_recvpkt->data, (size_t)streamnet_recvpkt->len);
             if (r.u32() != STREAMNET_MAGIC || r.u8() != (uint8_t)STREAMNET_PROTOVER) continue;
             const uint8_t type = r.u8();
@@ -7451,11 +7417,7 @@ void STREAMNET_RollbackTick(void) {
 static std::string RB_Fingerprint(void) {
     std::string fp;
     char buf[96];
-#if defined(HAS_LONG_DOUBLE)
-    snprintf(buf, sizeof(buf), "timing=%u/%u", (unsigned)LDBL_MANT_DIG, (unsigned)sizeof(Bitu));
-#else
-    snprintf(buf, sizeof(buf), "timing=%u/%u", (unsigned)DBL_MANT_DIG, (unsigned)sizeof(Bitu));
-#endif
+    snprintf(buf,sizeof(buf),"timing=portable-f64 snapshot=1");
     fp += buf;
     struct Key { const char *section, *name; };
     static const Key keys[] = {

@@ -38,6 +38,7 @@
 #include "dos_system.h"
 #include "mem.h"
 #include "ipx.h"
+#include "browsernet.h"
 #include "ipxserver.h"
 #include "timer.h"
 #if defined(C_SDL2_NET) && C_SDL2_NET
@@ -591,7 +592,7 @@ static void pingAck(IPaddress retAddr) {
 	regPacket.maxlen = sizeof(regHeader);
 	regPacket.channel = UDPChannel;
 	
-	SDLNet_UDP_Send(ipxClientSocket, regPacket.channel, &regPacket);
+	BrowserNet_UDPSend(ipxClientSocket, regPacket.channel, &regPacket);
 }
 
 static void pingSend(void) {
@@ -618,7 +619,7 @@ static void pingSend(void) {
 	regPacket.maxlen = sizeof(regHeader);
 	regPacket.channel = UDPChannel;
 	
-	result = SDLNet_UDP_Send(ipxClientSocket, regPacket.channel, &regPacket);
+	result = BrowserNet_UDPSend(ipxClientSocket, regPacket.channel, &regPacket);
 	if(!result) {
 		LOG_MSG("IPX: SDLNet_UDP_Send: %s\n", SDLNet_GetError());
 	}
@@ -675,7 +676,7 @@ static void IPX_ClientLoop(void) {
 	inPacket.channel = UDPChannel;
 
 	// Its amazing how much simpler UDP is than TCP
-	numrecv = SDLNet_UDP_Recv(ipxClientSocket, &inPacket);
+	numrecv = BrowserNet_UDPRecv(ipxClientSocket, &inPacket);
 	if(numrecv) receivePacket(inPacket.data, inPacket.len);
 }
 
@@ -685,7 +686,7 @@ void DisconnectFromServer(bool unexpected) {
 	if(incomingPacket.connected) {
 		incomingPacket.connected = false;
 		TIMER_DelTickHandler(&IPX_ClientLoop);
-		SDLNet_UDP_Close(ipxClientSocket);
+		BrowserNet_UDPClose(ipxClientSocket);
 	}
 }
 
@@ -700,7 +701,7 @@ void ethernetSendToIPX(const unsigned char *outptr, unsigned int outlen, unsigne
 	outPacket.len = outlen;
 	outPacket.maxlen = outlen;
 	// Since we're using a channel, we won't send the IP address again
-	result = SDLNet_UDP_Send(ipxClientSocket, UDPChannel, &outPacket);
+	result = BrowserNet_UDPSend(ipxClientSocket, UDPChannel, &outPacket);
 
 	if(result == 0) {
 		LOG_MSG("IPX: Could not send packet: %s", SDLNet_GetError());
@@ -898,7 +899,7 @@ static void sendPacket(ECBClass* sendecb) {
 		outPacket.len = packetsize;
 		outPacket.maxlen = packetsize;
 		// Since we're using a channel, we won't send the IP address again
-		result = SDLNet_UDP_Send(ipxClientSocket, UDPChannel, &outPacket);
+		result = BrowserNet_UDPSend(ipxClientSocket, UDPChannel, &outPacket);
 		
 		if(result == 0) {
 			LOG_MSG("IPX: Could not send packet: %s", SDLNet_GetError());
@@ -931,7 +932,7 @@ static bool pingCheck(IPXHeader * outHeader) {
 	regPacket.channel = UDPChannel;
 	regHeader = (IPXHeader *)buffer;
 	
-	result = SDLNet_UDP_Recv(ipxClientSocket, &regPacket);
+	result = BrowserNet_UDPRecv(ipxClientSocket, &regPacket);
 	if (result != 0) {
 		memcpy(outHeader, regHeader, sizeof(IPXHeader));
 		return true;
@@ -991,11 +992,11 @@ bool ConnectToServer(char const *strAddr) {
 			regPacket.channel = UDPChannel;
 			// Send registration string to server.  If server doesn't get
 			// this, client will not be registered
-			numsent = SDLNet_UDP_Send(ipxClientSocket, regPacket.channel, &regPacket);
+			numsent = BrowserNet_UDPSend(ipxClientSocket, regPacket.channel, &regPacket);
 			
 			if(!numsent) {
 				LOG_MSG("IPX: Unable to connect to server: %s", SDLNet_GetError());
-				SDLNet_UDP_Close(ipxClientSocket);
+				BrowserNet_UDPClose(ipxClientSocket);
 				return false;
 			} else {
 				// Wait for return packet from server.
@@ -1008,12 +1009,12 @@ bool ConnectToServer(char const *strAddr) {
 					elapsed = GetTicks() - ticks;
 					if(elapsed > 5000) {
 						LOG_MSG("Timeout connecting to server at %s", strAddr);
-						SDLNet_UDP_Close(ipxClientSocket);
+						BrowserNet_UDPClose(ipxClientSocket);
 
 						return false;
 					}
 					CALLBACK_Idle();
-					result = SDLNet_UDP_Recv(ipxClientSocket, &regPacket);
+					result = BrowserNet_UDPRecv(ipxClientSocket, &regPacket);
 					if (result != 0) {
 						memcpy(localIpxAddr.netnode, regHeader.dest.addr.byNode.node, sizeof(localIpxAddr.netnode));
 						memcpy(localIpxAddr.netnum, regHeader.dest.network, sizeof(localIpxAddr.netnum));

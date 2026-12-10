@@ -27,6 +27,8 @@
 #if C_MODEM
 
 #include <vector>
+#include <memory>
+class BrowserNet;
 #ifndef DOSBOX_SUPPORT_H
 #include "support.h"
 #endif
@@ -159,6 +161,7 @@ public:
 	NETClientSocket *Accept() override;
 
 private:
+	std::shared_ptr<BrowserNet> browser;
 	ENetHost    *host      = nullptr;
 	ENetAddress  address   = {};
 	bool         nowClient = false;

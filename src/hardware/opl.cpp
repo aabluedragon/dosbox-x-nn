@@ -1499,7 +1499,7 @@ void adlib_savestate( std::ostream& stream )
 	WRITE_POD( &chip_num, chip_num );
 
 	// - near-pure data
-	WRITE_POD( &op, op );
+	WRITE_POD_RECORD(&op,op,NN_LAYOUT_3C4CD99A4F0F);
 
 	// - pure data
 	WRITE_POD( &int_samplerate, int_samplerate );
@@ -1549,7 +1549,7 @@ void adlib_loadstate( std::istream& stream )
 	READ_POD( &chip_num, chip_num );
 
 	// - near-pure data
-	READ_POD( &op, op );
+	READ_POD_RECORD(&op,op,NN_LAYOUT_3C4CD99A4F0F);
 
 	// - pure data
 	READ_POD( &int_samplerate, int_samplerate );

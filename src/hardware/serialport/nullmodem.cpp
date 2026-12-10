@@ -254,6 +254,7 @@ bool CNullModem::ServerListen() {
 }
 
 bool CNullModem::ServerConnect() {
+    if (!serversocket || !serversocket->isopen) return false;
 	// check if a connection is available.
 	clientsocket=serversocket->Accept();
 	if (!clientsocket) return false;
@@ -271,6 +272,12 @@ bool CNullModem::ServerConnect() {
         LOG_MSG("Serial%d: Non-localhost client (%s) dropped by nonlocal:0 policy. To accept connections from network, set nonlocal:1",(int)COMNUMBER,peeripbuf);
         delete clientsocket;
         clientsocket = NULL;
+        // Accept transfers the ENet host to the client. A rejected client
+        // closes it, so the listener must be recreated before the next poll.
+        if (socketType == SOCKET_TYPE_ENET) {
+            delete serversocket;
+            serversocket = NETServerSocket::NETServerFactory(socketType,serverport,nullptr);
+        }
         return false;
     }
 

@@ -45,6 +45,7 @@ function fsMkdirs(path) {
  * overflowed the page-side latency cap, which dropped ~5 chunks of audio per
  * second (the "stutter" in music and sound effects). */
 let audioPtr = 0;
+let remoteViewer = false;
 function startAudioPump() {
   const tryStart = () => {
     const freq = Module._EMWORKER_AudioFreq();
@@ -156,19 +157,34 @@ onmessage = (e) => {
     case 'start': {
       try {
         if (typeof m.drcLimit === 'number') Module.__drcLimit = m.drcLimit;
-        FS.writeFile('/dosbox-x.conf', m.conf || '');
-        if (m.files) {
+        let conf = m.conf || '';
+        if (m.network) {
+          const {mode,host,port} = m.network;
+          remoteViewer = mode === 'streamnet';
+          if (mode === 'ipx') conf += '\n[ipx]\nipx=true\n';
+          if (mode === 'streamnet') conf += '\n[streamnet]\nstreamnet=true\nmode=remote\n';
+          if (mode === 'rollback') conf += '\n[streamnet]\nstreamnet=true\nmode=rollback\n';
+          if (mode === 'serial') conf += `\n[serial]\nserial1=nullmodem server:${host} port:${port} sock:1\n`;
+        }
+        FS.writeFile('/dosbox-x.conf', conf);
+        if (m.files || m.network?.mode === 'rollback') {
           fsMkdirs('/c');
-          for (const f of m.files) {
+          for (const f of (m.files || [])) {
             const dir = f.path.substring(0, f.path.lastIndexOf('/'));
             if (dir) fsMkdirs(dir);
             FS.writeFile(f.path, new Uint8Array(f.data));
           }
         }
         const args = ['-conf', '/dosbox-x.conf'];
-        if (m.mount) args.push('-c', 'MOUNT C /c', '-c', 'C:');
+        if (m.mount || m.network?.mode === 'rollback') args.push('-c', 'MOUNT C /c', '-c', 'C:');
+        if (m.network) {
+          const {mode,host,port} = m.network;
+          if (mode === 'ipx') args.push('-c',`IPXNET CONNECT ${host} ${port}`);
+          if (mode === 'rollback') args.push('-streamnet-connect',`${host}:${port}`);
+          if (mode === 'streamnet') args.push('-streamnet-connect',`${host}:${port}`);
+        }
         postMessage({ type: 'started' });
-        if (!m.noAudio) startAudioPump();
+        if (!m.noAudio && !remoteViewer) startAudioPump();
         (typeof callMain === 'function' ? callMain : Module.callMain)(args); /* JSPI: returns a promise-like, runs on */
       } catch (err) {
         postMessage({ type: 'status', text: 'Start failed: ' + err });
@@ -176,7 +192,20 @@ onmessage = (e) => {
       break;
     }
 
-    case 'key':      Module._EMWORKER_PushKey(m.code, m.down ? 1 : 0); break;
+    case 'network-disconnected': if (m.id) Module._BROWSER_NET_SetClosed(m.id); break;
+    case 'network-receive': {
+      const data = new Uint8Array(m.data);
+      if (data.length > 65535) break;
+      const ptr = Module._BROWSER_NET_Buffer();
+      const heap = Module.HEAPU8 || HEAPU8;
+      heap.set(data,ptr);
+      if (!Module._BROWSER_NET_Inject(m.id,data.length)) postMessage({type:'network-overflow',id:m.id});
+      break;
+    }
+    case 'key':
+      if (remoteViewer) Module._BROWSER_NET_PushKey(m.code,m.down ? 1 : 0);
+      else Module._EMWORKER_PushKey(m.code,m.down ? 1 : 0);
+      break;
     case 'mousemove': Module._EMWORKER_PushMouseMotion(m.x, m.y, m.xrel, m.yrel); break;
     case 'mousebtn': Module._EMWORKER_PushMouseButton(m.btn, m.down ? 1 : 0, m.x, m.y); break;
 

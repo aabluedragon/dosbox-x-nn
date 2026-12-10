@@ -172,7 +172,7 @@ namespace OPL2 {
 			if( stream.fail() ) return;
 
 
-			WRITE_POD( &pod_name, pod_name );
+	WRITE_POD( &pod_name, pod_name );
 
 			//************************************************
 			//************************************************
@@ -188,7 +188,7 @@ namespace OPL2 {
 
 
 			// error checking
-			READ_POD( &pod_name, pod_name );
+	READ_POD( &pod_name, pod_name );
 			if( strcmp( pod_name, "OPL2" ) ) {
 				stream.clear( std::istream::failbit | std::istream::badbit );
 				return;
@@ -239,7 +239,7 @@ namespace OPL3 {
 			if( stream.fail() ) return;
 
 
-			WRITE_POD( &pod_name, pod_name );
+	WRITE_POD( &pod_name, pod_name );
 
 			//************************************************
 			//************************************************
@@ -255,7 +255,7 @@ namespace OPL3 {
 
 
 			// error checking
-			READ_POD( &pod_name, pod_name );
+	READ_POD( &pod_name, pod_name );
 			if( strcmp( pod_name, "OPL3" ) ) {
 				stream.clear( std::istream::failbit | std::istream::badbit );
 				return;
@@ -464,8 +464,8 @@ namespace NukedCQM {
             if(stream.fail())
                 return;
 
-            WRITE_POD(&pod_name, pod_name);
-            WRITE_POD(&chip, chip);
+	WRITE_POD( &pod_name, pod_name );
+            WRITE_POD_RECORD(&chip,chip,NN_LAYOUT_202E426F7F50);
         }
 
         void LoadState(std::istream& stream) override
@@ -475,12 +475,12 @@ namespace NukedCQM {
             if(stream.fail())
                 return;
 
-            READ_POD(&pod_name, pod_name);
+	READ_POD( &pod_name, pod_name );
             if(memcmp(pod_name, "CQMOPL3", 8) != 0) {
                 stream.clear(std::istream::failbit | std::istream::badbit);
                 return;
             }
-            READ_POD(&chip, chip);
+            READ_POD_RECORD(&chip,chip,NN_LAYOUT_202E426F7F50);
         }
 
         ~Handler() override = default;
@@ -518,7 +518,7 @@ struct Handler : public Adlib::Handler {
 		if( stream.fail() ) return;
 
 
-		WRITE_POD( &pod_name, pod_name );
+	WRITE_POD( &pod_name, pod_name );
 
 		//************************************************
 		//************************************************
@@ -534,7 +534,7 @@ struct Handler : public Adlib::Handler {
 
 
 		// error checking
-		READ_POD( &pod_name, pod_name );
+	READ_POD( &pod_name, pod_name );
 		if( strcmp( pod_name, "MAMEOPL2" ) ) {
 			stream.clear( std::istream::failbit | std::istream::badbit );
 			return;
@@ -593,7 +593,7 @@ struct Handler : public Adlib::Handler {
     	if( stream.fail() ) return;
 
 
-    	WRITE_POD( &pod_name, pod_name );
+	WRITE_POD( &pod_name, pod_name );
 
     	//************************************************
     	//************************************************
@@ -608,7 +608,7 @@ struct Handler : public Adlib::Handler {
 
 
 		// error checking
-		READ_POD( &pod_name, pod_name );
+	READ_POD( &pod_name, pod_name );
 		if( strcmp( pod_name, "MAMEOPL3" ) ) {
 			stream.clear( std::istream::failbit | std::istream::badbit );
 			return;
@@ -1829,30 +1829,30 @@ void Adlib::Module::SaveState( std::ostream& stream )
 {
 	// - pure data
 	WRITE_POD( &mode, mode );
-	WRITE_POD( &reg, reg );
-	WRITE_POD( &ctrl, ctrl );
+	WRITE_POD_RECORD(&reg,reg,NN_LAYOUT_D452537D512E);
+	WRITE_POD_RECORD(&ctrl,ctrl,NN_LAYOUT_EAC449CDF196);
 	WRITE_POD( &oplmode, oplmode );
 	WRITE_POD( &lastUsed, lastUsed );
 
 	handler->SaveState(stream);
 
 	WRITE_POD( &cache, cache );
-	WRITE_POD( &chip, chip );
+	WRITE_POD_RECORD(&chip,chip,NN_LAYOUT_40907391BEC8);
 }
 
 void Adlib::Module::LoadState( std::istream& stream )
 {
 	// - pure data
 	READ_POD( &mode, mode );
-	READ_POD( &reg, reg );
-	READ_POD( &ctrl, ctrl );
+	READ_POD_RECORD(&reg,reg,NN_LAYOUT_D452537D512E);
+	READ_POD_RECORD(&ctrl,ctrl,NN_LAYOUT_EAC449CDF196);
 	READ_POD( &oplmode, oplmode );
 	READ_POD( &lastUsed, lastUsed );
 
 	handler->LoadState(stream);
 
 	READ_POD( &cache, cache );
-	READ_POD( &chip, chip );
+	READ_POD_RECORD(&chip,chip,NN_LAYOUT_40907391BEC8);
 }
 
 void POD_Save_Adlib(std::ostream& stream)

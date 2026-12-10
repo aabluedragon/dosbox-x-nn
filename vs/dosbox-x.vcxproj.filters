@@ -744,6 +744,9 @@
     <ClCompile Include="..\src\misc\programs.cpp">
       <Filter>Sources\misc</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\misc\portable_state.cpp">
+      <Filter>Sources\misc</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\misc\savestates.cpp">
       <Filter>Sources\misc</Filter>
     </ClCompile>
@@ -934,6 +937,9 @@
       <Filter>Sources\output</Filter>
     </ClCompile>
     <ClCompile Include="..\src\hardware\hardware.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\hardware\browsernet.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
     <ClCompile Include="..\src\hardware\capture_hls.cpp">
@@ -2268,6 +2274,15 @@
       <Filter>Includes</Filter>
     </ClInclude>
     <ClInclude Include="..\include\hardware.h">
+      <Filter>Includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\include\portable_state.h">
+      <Filter>Includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\include\portable_layouts.h">
+      <Filter>Includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\include\browsernet.h">
       <Filter>Includes</Filter>
     </ClInclude>
     <ClInclude Include="..\include\capture_video.h">

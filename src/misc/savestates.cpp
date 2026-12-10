@@ -453,6 +453,99 @@ bool SaveState::loadLean(const std::string& in) {
 	return pos == in.size();
 }
 
+namespace {
+struct PortableFlag {
+    bool previous;
+    PortableFlag() : previous(savestate_portable) { savestate_portable=true; }
+    ~PortableFlag() { savestate_portable=previous; }
+};
+}
+
+bool SaveState::savePortable(std::vector<uint8_t>& out,std::string& error) {
+    try {
+        PortableFlag portable;
+        std::ostringstream data(std::ios::out|std::ios::binary);
+        data.write("NNPS",4); NNState::Put(data,1,4);
+        unsigned count=0;
+        for(const auto& item:components) if(!LeanSkipped(item.first)) ++count;
+        NNState::Put(data,count,4);
+        const std::string program=RunningProgram.substr(0,128);
+        NNState::Put(data,program.size(),2);data.write(program.data(),program.size());
+        extern bool dos_shell_reading_input;
+        NNState::Put(data,dos_shell_reading_input?1:0,1);
+        for(auto& item:components) {
+            if(LeanSkipped(item.first)) continue;
+            std::ostringstream payload(std::ios::out|std::ios::binary);
+            item.second.comp.getBytes(payload);
+            const std::string bytes=payload.str();
+            try { NNState::Validate(bytes); }
+            catch(const std::exception& e) { throw std::runtime_error(item.first+": "+e.what()); }
+            NNState::Put(data,item.first.size(),2);data.write(item.first.data(),item.first.size());
+            NNState::Put(data,bytes.size(),8);data.write(bytes.data(),bytes.size());
+        }
+        const std::string bytes=data.str();
+        if(bytes.size()>NNState::MaxBytes) throw std::runtime_error("portable snapshot is too large");
+        uLongf compressed=compressBound(bytes.size());
+        out.resize(12+compressed);std::memcpy(out.data(),"NNPZ",4);
+        const uint64_t size=bytes.size();for(unsigned i=0;i<8;i++)out[4+i]=uint8_t(size>>(i*8));
+        if(compress2(out.data()+12,&compressed,reinterpret_cast<const Bytef *>(bytes.data()),bytes.size(),Z_BEST_SPEED)!=Z_OK)throw std::runtime_error("portable snapshot compression failed");
+        out.resize(12+compressed);return true;
+    } catch(const std::exception& e) { error=e.what();out.clear();return false; }
+    catch(const std::string& e) {error=e;out.clear();return false;}
+}
+
+bool SaveState::loadPortable(const std::vector<uint8_t>& in,std::string& error) {
+    try {
+        if(in.size()<12||std::memcmp(in.data(),"NNPZ",4))throw std::runtime_error("incompatible network snapshot format");
+        uint64_t size=0;for(unsigned i=0;i<8;i++)size|=uint64_t(in[4+i])<<(i*8);
+        if(size<12||size>NNState::MaxBytes)throw std::runtime_error("invalid portable snapshot size");
+        std::string bytes(size,'\0');uLongf expanded=size;
+        if(uncompress(reinterpret_cast<Bytef *>(&bytes[0]),&expanded,in.data()+12,in.size()-12)!=Z_OK||expanded!=size)throw std::runtime_error("invalid compressed network snapshot");
+        PortableFlag portable;
+        std::map<std::string,std::set<uint64_t>> schemas;
+        for(auto& item:components) {
+            if(LeanSkipped(item.first))continue;
+            NNState::BeginSchema();
+            try {std::ostringstream sink;item.second.comp.getBytes(sink);}
+            catch(...) {NNState::EndSchema();throw;}
+            schemas[item.first]=NNState::EndSchema();
+        }
+        std::istringstream data(bytes,std::ios::in|std::ios::binary);
+        char magic[4];data.read(magic,4);if(std::memcmp(magic,"NNPS",4)||NNState::Get(data,4)!=1)throw std::runtime_error("unsupported network snapshot version");
+        const auto count=NNState::Get(data,4);if(count>64)throw std::runtime_error("invalid portable component count");
+        const auto program_size=NNState::Get(data,2);if(program_size>128)throw std::runtime_error("invalid portable program name");
+        std::string program(program_size,'\0');data.read(&program[0],program_size);
+        const auto at_prompt=NNState::Get(data,1);if(at_prompt>1)throw std::runtime_error("invalid portable shell state");
+        std::map<std::string,std::string> payloads;
+        for(uint64_t i=0;i<count;i++) {
+            auto length=NNState::Get(data,2);if(!length||length>128)throw std::runtime_error("invalid portable component name");
+            std::string name(length,'\0');data.read(&name[0],length);const auto n=NNState::Get(data,8);
+            const auto position=data.tellg();if(position<0||n>size-static_cast<uint64_t>(position))throw std::runtime_error("invalid portable component size");
+            std::string payload(n,'\0');data.read(&payload[0],n);if(!data)throw std::runtime_error("truncated portable component");
+            auto schema=schemas.find(name);
+            if(schema==schemas.end())throw std::runtime_error("unsupported network device: "+name);
+            NNState::Validate(payload,&schema->second);
+            if(!payloads.emplace(name,std::move(payload)).second)throw std::runtime_error("duplicate portable component");
+        }
+        if(data.peek()!=std::char_traits<char>::eof())throw std::runtime_error("trailing network snapshot data");
+        unsigned expected=0;
+        for(auto& item:components) if(!LeanSkipped(item.first)) {++expected;if(!payloads.count(item.first))throw std::runtime_error("missing portable component: "+item.first);}
+        if(payloads.size()!=expected)throw std::runtime_error("different emulated devices in network snapshot");
+        for(auto& item:components) {
+            if(LeanSkipped(item.first))continue;
+            std::istringstream payload(payloads.at(item.first),std::ios::in|std::ios::binary);
+            try {item.second.comp.setBytes(payload);}
+            catch(const std::exception& e) {throw std::runtime_error(item.first+": "+e.what());}
+            if(payload.peek()!=std::char_traits<char>::eof())throw std::runtime_error("unused network state fields: "+item.first);
+        }
+        RunningProgram=program;
+        extern bool dos_shell_reading_input;
+        dos_shell_reading_input=at_prompt!=0;
+        return true;
+    } catch(const std::exception& e) { error=e.what();return false; }
+    catch(const std::string& e) {error=e;return false;}
+}
+
 void SaveState::registerComponent(const std::string& uniqueName, Component& comp) {
 	components.insert(std::make_pair(uniqueName, CompData(comp)));
 }

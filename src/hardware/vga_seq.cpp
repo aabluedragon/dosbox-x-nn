@@ -289,7 +289,7 @@ void VGA_UnsetupSEQ(void) {
 void POD_Save_VGA_Seq( std::ostream& stream )
 {
 	// - pure struct data
-	WRITE_POD( &vga.seq, vga.seq );
+	WRITE_POD_RECORD(&vga.seq,vga.seq,NN_LAYOUT_B1BECD18451E);
 
 
 	// no static globals found
@@ -299,7 +299,7 @@ void POD_Save_VGA_Seq( std::ostream& stream )
 void POD_Load_VGA_Seq( std::istream& stream )
 {
 	// - pure struct data
-	READ_POD( &vga.seq, vga.seq );
+	READ_POD_RECORD(&vga.seq,vga.seq,NN_LAYOUT_B1BECD18451E);
 
 
 	// no static globals found

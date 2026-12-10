@@ -93,9 +93,9 @@ struct PIT_Block {
     bool latched_timerstatus_locked = false;// the timer status can not be overwritten until it is read or the timer was reprogrammed.
     Bitu cntr = 0;          /* counter value written to 40h-42h as the interval. may take effect immediately (after port 43h) or after count expires */
     Bitu cntr_cur = 0;      /* current counter value in effect */
-    pic_tickindex_t delay = 0;       /* interval (in ms) between one full count cycle */
-    pic_tickindex_t start = 0;       /* time base (in ms) that cycle started at */
-    pic_tickindex_t now = 0;         /* current time (in ms) */
+    pic_storage_t delay = 0;       /* interval (in ms) between one full count cycle */
+    pic_storage_t start = 0;       /* time base (in ms) that cycle started at */
+    pic_storage_t now = 0;         /* current time (in ms) */
 
     uint16_t read_latch = 0;  /* counter value, latched for read back */
     uint16_t write_latch = 0; /* counter value, written by host */
@@ -1278,7 +1278,7 @@ class SerializeTimer : public SerializeGlobalPOD
 public:
     SerializeTimer() : SerializeGlobalPOD("IntTimer10")
     {
-        registerPOD(pit);
+        REGISTER_POD_RECORD(pit,NN_LAYOUT_CD52083DE4B4);
         //registerPOD(gate2);
     }
 } dummy;

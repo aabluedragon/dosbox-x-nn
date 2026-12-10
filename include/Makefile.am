@@ -63,3 +63,5 @@ agent/debugger_adapter.h \
 agent/agent_server.h
 
 
+
+EXTRA_DIST = browsernet.h portable_state.h portable_layouts.h

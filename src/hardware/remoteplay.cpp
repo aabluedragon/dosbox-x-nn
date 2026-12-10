@@ -26,6 +26,14 @@
 
 #include "dosbox.h"
 #include "remoteplay.h"
+#include "browsernet.h"
+#ifdef EMSCRIPTEN
+#include <emscripten.h>
+EM_JS(void, RP_BrowserAudio, (const uint8_t *pcm,size_t size,unsigned rate), {
+    if (Module.__remoteAudioRate !== rate) { Module.__remoteAudioRate = rate; postMessage({type:'audioinfo',freq:rate}); }
+    var data = HEAPU8.slice(pcm,pcm+size); postMessage({type:'audio',buf:data.buffer},[data.buffer]);
+});
+#endif
 #include "menu.h"
 
 bool remoteplay_streaming = false;
@@ -1328,7 +1336,7 @@ void Host_SendTo(const IPaddress &addr,const uint8_t *data,size_t len) {
         memcpy(host_out->data,data,len);
         host_out->len = (int)len;
         host_out->address = addr;
-        SDLNet_UDP_Send(host_sock,-1,host_out);
+        BrowserNet_UDPSend(host_sock,-1,host_out);
         stat_bytes += len;
     }
     if (host_lock) SDL_UnlockMutex(host_lock);
@@ -1349,7 +1357,7 @@ void Host_SendDirect(const IPaddress &addr,const uint8_t *data,size_t len) {
     p.data = (Uint8*)data;
     p.len = p.maxlen = (int)len;
     p.address = addr;
-    SDLNet_UDP_Send(host_sock,-1,&p);
+    BrowserNet_UDPSend(host_sock,-1,&p);
 }
 
 /* Every viewer decodes against named frames and reports what arrives: frames go against a frame they all have and the
@@ -1742,7 +1750,7 @@ void Host_Refuse(const IPaddress &to,const char *reason,uint32_t session) {
 }
 
 void Host_HandlePacket(const IPaddress &from,const uint8_t *data,size_t len) {
-    if (host_local_only && !RP_IsLoopback(from)) return;
+    if (host_local_only && !RP_IsLoopback(from) && !BrowserNet_IsVirtual(from)) return;
     Reader r(data,len);
     const uint8_t type = RP_Header(r);
     if (type == 0) return;
@@ -1980,8 +1988,8 @@ int Host_KeepaliveThread(void *) {
         SDL_Delay(100);
         if (SDL_GetTicks() - host_lastpoll < 500) continue;
         SDL_LockMutex(host_lock);
-        while (host_sock != NULL && SDLNet_UDP_Recv(host_sock,host_in) > 0) {
-            if (host_local_only && !RP_IsLoopback(host_in->address)) continue;
+        while (host_sock != NULL && BrowserNet_UDPRecv(host_sock,host_in) > 0) {
+            if (host_local_only && !RP_IsLoopback(host_in->address) && !BrowserNet_IsVirtual(host_in->address)) continue;
             Reader r(host_in->data,(size_t)host_in->len);
             const uint8_t type = RP_Header(r);
             if (type == 0) continue;
@@ -2121,7 +2129,7 @@ bool Control_Open(void) {
 
 /* Queues what arrived and takes the queue's next step when the one before it has had its time. */
 void Control_Poll(uint32_t now) {
-    while (SDLNet_UDP_Recv(control_sock,control_pkt) > 0) {
+    while (BrowserNet_UDPRecv(control_sock,control_pkt) > 0) {
         if (SDLNet_Read32(&control_pkt->address.host) != RP_LOOPBACK) continue;
         const std::string msg((const char*)control_pkt->data,(size_t)control_pkt->len);
         if (msg.size() <= control_token.size() || msg.compare(0,control_token.size(),control_token) != 0) continue;
@@ -2158,7 +2166,7 @@ void Control_Poll(uint32_t now) {
             case ControlStep::SYNC:
                 control_pkt->len = snprintf((char*)control_pkt->data,(size_t)control_pkt->maxlen,"done %s",step.id);
                 control_pkt->address = step.to;
-                SDLNet_UDP_Send(control_sock,-1,control_pkt);
+                BrowserNet_UDPSend(control_sock,-1,control_pkt);
                 break;
         }
     }
@@ -2224,6 +2232,7 @@ bool REMOTEPLAY_StartServer(uint16_t port) {
         LOG_MSG("STREAMNET: unable to open UDP port %u: %s",(unsigned)port,SDLNet_GetError());
         return false;
     }
+    BrowserNet_Attach(host_sock,port,BrowserNetMode::Streamnet);
     RP_WidenSocket(host_sock);
     for (unsigned i=0;i < RP_MAX_VIEWERS;i++) viewers[i].active = false;
     {
@@ -2276,7 +2285,7 @@ void REMOTEPLAY_StopServer(const char *reason) {
     }
     Enc_Stop();     /* before the socket goes: it sends on it */
     for (unsigned i=0;i < RP_MAX_VIEWERS;i++) Host_DropViewer(viewers[i],reason ? reason : "the host stopped",true);
-    SDLNet_UDP_Close(host_sock);
+    BrowserNet_UDPClose(host_sock);
     host_sock = NULL;
     host_running = false;
     remoteplay_streaming = false;
@@ -2399,7 +2408,7 @@ void REMOTEPLAY_Poll(void) {
 
     host_lastpoll = now;
     if (host_lock) SDL_LockMutex(host_lock);
-    while (SDLNet_UDP_Recv(host_sock,host_in) > 0)
+    while (BrowserNet_UDPRecv(host_sock,host_in) > 0)
         Host_HandlePacket(host_in->address,host_in->data,(size_t)host_in->len);
     if (host_lock) SDL_UnlockMutex(host_lock);
 
@@ -5343,7 +5352,7 @@ public:
         memcpy(out->data,w.buf,w.len);
         out->len = (int)w.len;
         out->address = server;
-        SDLNet_UDP_Send(sock,-1,out);
+        BrowserNet_UDPSend(sock,-1,out);
     }
 
     void sendHello(void) {
@@ -6290,7 +6299,10 @@ public:
         if (!r.ok || rate < 8000 || rate > 192000 || n != (size_t)frames * 4) return;
         if (audio_seq != 0 && (int32_t)(seq - audio_seq) <= 0) return;
         audio_seq = seq;
-
+#ifdef EMSCRIPTEN
+        RP_BrowserAudio(pcm,n,rate);
+        return;
+#endif
         if (audio == 0 || rate != audio_rate) {
             /* Opening the sound device takes milliseconds to tens of them: at most once in 2 s (a host alternating
              * rates, or a device that fails to open, would otherwise stall the viewer on every packet). */
@@ -6539,7 +6551,7 @@ public:
         sendHello();
         while (running) {
             SDLNet_CheckSockets(set,1);
-            while (SDLNet_UDP_Recv(sock,in) > 0) {
+            while (BrowserNet_UDPRecv(sock,in) > 0) {
                 if (RP_SameAddr(in->address,server)) handlePacket(in->data,(size_t)in->len);
                 if (!running) break;
             }
@@ -6629,7 +6641,7 @@ public:
         if (set) SDLNet_FreeSocketSet(set);
         if (in) SDLNet_FreePacket(in);
         if (out) SDLNet_FreePacket(out);
-        if (sock) SDLNet_UDP_Close(sock);
+        if (sock) BrowserNet_UDPClose(sock);
     }
 };
 

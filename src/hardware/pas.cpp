@@ -154,7 +154,7 @@ struct PAS_State {
     uint16_t pcm_l = 0, pcm_r = 0;
 
     PasCounter pit[3];
-    pic_tickindex_t c0_start = 0;
+    pic_storage_t c0_start = 0;
 
     /* PAS Plus/16 MIDI UART */
     uint8_t midi_ctrl = 0, midi_stat = 0, midi_data = 0, fifo_stat = 0;

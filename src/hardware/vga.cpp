@@ -2082,8 +2082,8 @@ private:
 
 
 		// - pure struct data
-		WRITE_POD( &vga.config, vga.config );
-		WRITE_POD( &vga.internal, vga.internal );
+		WRITE_POD_RECORD(&vga.config,vga.config,NN_LAYOUT_DD4374D1E05D);
+		WRITE_POD_RECORD(&vga.internal,vga.internal,NN_LAYOUT_1692AD4939A5);
 
 
 		// VGA_Seq.cpp / VGA_Attr.cpp / (..)
@@ -2095,7 +2095,7 @@ private:
 
 
 		// - pure data
-		WRITE_POD( &vga.latch, vga.latch );
+		WRITE_POD_RECORD(&vga.latch,vga.latch,NN_LAYOUT_CA75722B2496);
 
 
 		// VGA_S3.cpp
@@ -2103,12 +2103,12 @@ private:
 
 
 		// - pure struct data
-		WRITE_POD( &vga.svga, vga.svga );
-		WRITE_POD( &vga.herc, vga.herc );
+		WRITE_POD_RECORD(&vga.svga,vga.svga,NN_LAYOUT_CFD69081C3BE);
+		WRITE_POD_RECORD(&vga.herc,vga.herc,NN_LAYOUT_6DB65C1CF674);
 
 
 		// - near-pure struct data
-		WRITE_POD( &vga.tandy, vga.tandy );
+		WRITE_POD_RECORD(&vga.tandy,vga.tandy,NN_LAYOUT_E03527336E27);
 
 		// - reloc data
 		WRITE_POD( &tandy_drawbase_idx, tandy_drawbase_idx );
@@ -2193,8 +2193,8 @@ private:
 
 
 		// - pure struct data
-		READ_POD( &vga.config, vga.config );
-		READ_POD( &vga.internal, vga.internal );
+		READ_POD_RECORD(&vga.config,vga.config,NN_LAYOUT_DD4374D1E05D);
+		READ_POD_RECORD(&vga.internal,vga.internal,NN_LAYOUT_1692AD4939A5);
 
 
 		// VGA_Seq.cpp / VGA_Attr.cpp / (..)
@@ -2206,7 +2206,7 @@ private:
 
 
 		// - pure data
-		READ_POD( &vga.latch, vga.latch );
+		READ_POD_RECORD(&vga.latch,vga.latch,NN_LAYOUT_CA75722B2496);
 
 
 		// VGA_S3.cpp
@@ -2214,12 +2214,12 @@ private:
 
 
 		// - pure struct data
-		READ_POD( &vga.svga, vga.svga );
-		READ_POD( &vga.herc, vga.herc );
+		READ_POD_RECORD(&vga.svga,vga.svga,NN_LAYOUT_CFD69081C3BE);
+		READ_POD_RECORD(&vga.herc,vga.herc,NN_LAYOUT_6DB65C1CF674);
 
 
 		// - near-pure struct data
-		READ_POD( &vga.tandy, vga.tandy );
+		READ_POD_RECORD(&vga.tandy,vga.tandy,NN_LAYOUT_E03527336E27);
 
 		// - reloc data
 		READ_POD( &tandy_drawbase_idx, tandy_drawbase_idx );

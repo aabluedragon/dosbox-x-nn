@@ -436,7 +436,7 @@ void POD_Save_Tandy_Sound( std::ostream& stream )
 	// *******************************************
 
 	// - near-pure data
-	WRITE_POD( &tandy, tandy );
+	WRITE_POD_RECORD(&tandy,tandy,NN_LAYOUT_FCDBAA97446A);
 
 	// - reloc ptr
 	WRITE_POD( &dma_idx, dma_idx );
@@ -483,7 +483,7 @@ void POD_Load_Tandy_Sound( std::istream& stream )
 	// *******************************************
 
 	// - near-pure data
-	READ_POD( &tandy, tandy );
+	READ_POD_RECORD(&tandy,tandy,NN_LAYOUT_FCDBAA97446A);
 
 	// - reloc ptr
 	READ_POD( &dma_idx, dma_idx );

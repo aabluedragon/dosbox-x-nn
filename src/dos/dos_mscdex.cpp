@@ -1820,9 +1820,9 @@ void POD_Save_DOS_Mscdex( std::ostream& stream )
 
 			WRITE_POD( &playing, playing );
 			WRITE_POD( &pause, pause );
-			WRITE_POD( &pos, pos );
-			WRITE_POD( &start, start );
-			WRITE_POD( &end, end );
+			WRITE_POD_RECORD(&pos,pos,NN_LAYOUT_D768760B51DE);
+			WRITE_POD_RECORD(&start,start,NN_LAYOUT_D768760B51DE);
+			WRITE_POD_RECORD(&end,end,NN_LAYOUT_D768760B51DE);
 		}
 
 		mscdex->SaveState(stream);
@@ -1860,9 +1860,9 @@ void POD_Load_DOS_Mscdex( std::istream& stream )
 
 			READ_POD( &playing, playing );
 			READ_POD( &pause, pause );
-			READ_POD( &pos, pos );
-			READ_POD( &start, start );
-			READ_POD( &end, end );
+			READ_POD_RECORD(&pos,pos,NN_LAYOUT_D768760B51DE);
+			READ_POD_RECORD(&start,start,NN_LAYOUT_D768760B51DE);
+			READ_POD_RECORD(&end,end,NN_LAYOUT_D768760B51DE);
 
 
 			// end = total play time (GetAudioStatus adds +150)

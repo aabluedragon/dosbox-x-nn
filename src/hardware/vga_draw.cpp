@@ -9216,7 +9216,7 @@ void POD_Save_VGA_Draw( std::ostream& stream )
 	//**********************************************
 
 	// - near-pure (struct) data
-	WRITE_POD( &vga.draw, vga.draw );
+	WRITE_POD_RECORD(&vga.draw,vga.draw,NN_LAYOUT_BE2D1A8296C2);
 
 
 	// - reloc ptr
@@ -9271,7 +9271,7 @@ void POD_Load_VGA_Draw( std::istream& stream )
 	//**********************************************
 
 	// - near-pure (struct) data
-	READ_POD( &vga.draw, vga.draw );
+	READ_POD_RECORD(&vga.draw,vga.draw,NN_LAYOUT_BE2D1A8296C2);
 
 
 	// - reloc ptr
@@ -9305,7 +9305,7 @@ void POD_Load_VGA_Draw( std::istream& stream )
 		TempLineFree();
 
 		if(	TempLineAlloc(( TempLineSize - 1024 ) / 4 )) {
-			READ_POD_SIZE( TempLine, TempLineSize );
+		READ_POD_SIZE( TempLine, TempLineSize );
 		} else {
 			LOG( LOG_VGA, LOG_ERROR )("Savestate load could not allocate TempLine");
 			stream.seekg( TempLineSize, stream.cur );

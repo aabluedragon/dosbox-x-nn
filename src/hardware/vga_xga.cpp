@@ -3322,7 +3322,7 @@ void POD_Save_VGA_XGA( std::ostream& stream )
 
 
 	// - pure struct data
-	WRITE_POD( &xga, xga );
+	WRITE_POD_RECORD(&xga,xga,NN_LAYOUT_8233A711D504);
 
 	POD_Save_VGA_S3D( stream );
 }
@@ -3334,7 +3334,7 @@ void POD_Load_VGA_XGA( std::istream& stream )
 
 
 	// - pure struct data
-	READ_POD( &xga, xga );
+	READ_POD_RECORD(&xga,xga,NN_LAYOUT_8233A711D504);
 
 	/* the image transfer callback is a host pointer and must not survive a state load */
 	xga.virge.imgxferport = NULL;

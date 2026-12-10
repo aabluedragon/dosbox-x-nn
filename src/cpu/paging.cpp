@@ -1469,13 +1469,13 @@ void POD_Save_CPU_Paging( std::ostream& stream )
 	WRITE_POD( &paging.cr3, paging.cr3 );
 	WRITE_POD( &paging.cr2, paging.cr2 );
 //	WRITE_POD( &paging.wp, paging.wp );
-	WRITE_POD( &paging.base, paging.base );
+	WRITE_POD_RECORD(&paging.base,paging.base,NN_LAYOUT_A0DF30696C93);
 
 	if (!savestate_lean) { /* RollbackNet: the TLB is a cache of host pointers, cleared on load instead */
 		WRITE_POD( &paging.tlb.read, paging.tlb.read );
 		WRITE_POD( &paging.tlb.write, paging.tlb.write );
 		WRITE_POD( &paging.tlb.phys_page, paging.tlb.phys_page );
-		WRITE_POD( &paging.links, paging.links );
+		WRITE_POD_RECORD(&paging.links,paging.links,NN_LAYOUT_18B9C4F1C069);
 	}
 //	WRITE_POD( &paging.ur_links, paging.ur_links );
 //	WRITE_POD( &paging.krw_links, paging.krw_links );
@@ -1484,7 +1484,7 @@ void POD_Save_CPU_Paging( std::ostream& stream )
 	WRITE_POD( &paging.firstmb, paging.firstmb );
 	WRITE_POD( &paging.enabled, paging.enabled );
 
-	WRITE_POD( &pf_queue, pf_queue );
+	WRITE_POD_RECORD(&pf_queue,pf_queue,NN_LAYOUT_5D3F2CFC6A41);
 }
 
 void POD_Load_CPU_Paging( std::istream& stream )
@@ -1492,13 +1492,13 @@ void POD_Load_CPU_Paging( std::istream& stream )
 	READ_POD( &paging.cr3, paging.cr3 );
 	READ_POD( &paging.cr2, paging.cr2 );
 //	READ_POD( &paging.wp, paging.wp );
-	READ_POD( &paging.base, paging.base );
+	READ_POD_RECORD(&paging.base,paging.base,NN_LAYOUT_A0DF30696C93);
 
 	if (!savestate_lean) {
 		READ_POD( &paging.tlb.read, paging.tlb.read );
 		READ_POD( &paging.tlb.write, paging.tlb.write );
 		READ_POD( &paging.tlb.phys_page, paging.tlb.phys_page );
-		READ_POD( &paging.links, paging.links );
+		READ_POD_RECORD(&paging.links,paging.links,NN_LAYOUT_18B9C4F1C069);
 	}
 //	READ_POD( &paging.ur_links, paging.ur_links );
 //	READ_POD( &paging.krw_links, paging.krw_links );
@@ -1507,7 +1507,7 @@ void POD_Load_CPU_Paging( std::istream& stream )
 	READ_POD( &paging.firstmb, paging.firstmb );
 	READ_POD( &paging.enabled, paging.enabled );
 
-	READ_POD( &pf_queue, pf_queue );
+	READ_POD_RECORD(&pf_queue,pf_queue,NN_LAYOUT_5D3F2CFC6A41);
 	if (savestate_lean) {
 		/* the live TLB and its link list belong together: unlinking what is linked leaves every entry fresh */
 		PAGING_ClearTLB();

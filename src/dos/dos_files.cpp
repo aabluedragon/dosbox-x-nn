@@ -2524,7 +2524,7 @@ void DOS_File::SaveState( std::ostream& stream )
 	//******************************************
 
 	// - pure data
-	WRITE_POD( &file_namelen, file_namelen );
+			WRITE_POD( &file_namelen, file_namelen );
 	WRITE_POD_SIZE( name, file_namelen );
 
 	WRITE_POD( &flags, flags );
@@ -2555,9 +2555,9 @@ void DOS_File::LoadState( std::istream& stream, bool pop )
 	//******************************************
 
 	// - pure data
-	READ_POD( &file_namelen, file_namelen );
+			READ_POD( &file_namelen, file_namelen );
 	file_name = (char*)alloca( file_namelen * sizeof(char) );
-	READ_POD_SIZE( file_name, file_namelen );
+			READ_POD_SIZE( file_name, file_namelen );
 
 	READ_POD( &flags, flags );
 	READ_POD( &open, open );
@@ -2683,9 +2683,9 @@ void POD_Save_DOS_Files( std::ostream& stream )
             }
 
             WRITE_POD( &overlaydir, overlaydir);
-            WRITE_POD( &lalloc, lalloc);
-            WRITE_POD( &oalloc, oalloc);
-            WRITE_POD( &opts, opts);
+            WRITE_POD_RECORD(&lalloc,lalloc,NN_LAYOUT_3C0CBB6BA78C);
+            WRITE_POD_RECORD(&oalloc,oalloc,NN_LAYOUT_3C0CBB6BA78C);
+            WRITE_POD_RECORD(&opts,opts,NN_LAYOUT_0B965C7A4AB3);
 			Drives[lcv]->SaveState(stream);
 		}
 
@@ -2782,7 +2782,7 @@ void POD_Save_DOS_Files( std::ostream& stream )
                 opts.mounttype=0;
             }
         }
-        WRITE_POD( &opts, opts);
+        WRITE_POD_RECORD(&opts,opts,NN_LAYOUT_0B965C7A4AB3);
     }
 }
 
@@ -2861,12 +2861,12 @@ static bool LeanLoadFile(unsigned int lcv, uint8_t file_valid, std::istream& str
 		return true;
 	}
 	uint8_t file_namelen, file_drive, file_flags;
-	READ_POD( &file_namelen, file_namelen );
+			READ_POD( &file_namelen, file_namelen );
 	char *file_name = (char *) alloca( (size_t)file_namelen + 1u );
-	READ_POD_SIZE( file_name, file_namelen );
+			READ_POD_SIZE( file_name, file_namelen );
 	file_name[file_namelen] = 0;
-	READ_POD( &file_drive, file_drive );
-	READ_POD( &file_flags, file_flags );
+			READ_POD( &file_drive, file_drive );
+			READ_POD( &file_flags, file_flags );
 	if (live != nullptr && !strcmp(live->name, file_name) && live->GetDrive() == file_drive && live->flags == file_flags) {
 		live->LoadState(stream, false);     /* the same file: its saved state, the position included */
 		return true;
@@ -2914,9 +2914,9 @@ void POD_Load_DOS_Files( std::istream& stream )
 
             READ_POD( &dinfo, dinfo);
             READ_POD( &overlaydir, overlaydir);
-            READ_POD( &lalloc, lalloc);
-            READ_POD( &oalloc, oalloc);
-            READ_POD( &opts, opts);
+            READ_POD_RECORD(&lalloc,lalloc,NN_LAYOUT_3C0CBB6BA78C);
+            READ_POD_RECORD(&oalloc,oalloc,NN_LAYOUT_3C0CBB6BA78C);
+            READ_POD_RECORD(&opts,opts,NN_LAYOUT_0B965C7A4AB3);
 #if !defined(WIN32)
             /* The mount path is stored verbatim, so a state saved on Windows
              * carries '\' separators. The code below unmounts the current
@@ -3198,7 +3198,7 @@ void POD_Load_DOS_Files( std::istream& stream )
         }
         char diskname[256];
         READ_POD( &diskname, diskname );
-        READ_POD( &opts, opts);
+        READ_POD_RECORD(&opts,opts,NN_LAYOUT_0B965C7A4AB3);
         Bitu sizes[4] = { 0,0,0,0 };
         ide_slave = false;
         ide_index = -1;

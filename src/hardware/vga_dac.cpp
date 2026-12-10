@@ -481,7 +481,7 @@ void VGA_UnsetupDAC(void) {
 void POD_Save_VGA_Dac( std::ostream& stream )
 {
 	// - pure struct data
-	WRITE_POD( &vga.dac, vga.dac );
+	WRITE_POD_RECORD(&vga.dac,vga.dac,NN_LAYOUT_487048D9A3A7);
 
 
 	// no static globals found
@@ -491,7 +491,7 @@ void POD_Save_VGA_Dac( std::ostream& stream )
 void POD_Load_VGA_Dac( std::istream& stream )
 {
 	// - pure struct data
-	READ_POD( &vga.dac, vga.dac );
+	READ_POD_RECORD(&vga.dac,vga.dac,NN_LAYOUT_487048D9A3A7);
 
 
 	// no static globals found

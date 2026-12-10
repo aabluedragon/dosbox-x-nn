@@ -1,8 +1,12 @@
 AM_CPPFLAGS = -I$(top_srcdir)/include "-DRESDIR=\"$(resdir)\""
 
 if EMSCRIPTEN
+# USE_LIBPNG selects the matching exception/longjmp port variant. A raw
+# -lpng resolves the incompatible default archive before that variant.
+override LIBS = $(filter-out -lpng,@LIBS@)
 # fix https://github.com/emscripten-core/emscripten/issues/10061
-dosbox_x_LDFLAGS = -s DEFAULT_LIBRARY_FUNCS_TO_INCLUDE=['$$ERRNO_CODES'] 
+# Full machine snapshots use a 256 KiB memory-handler table on the stack.
+dosbox_x_LDFLAGS = -sSTACK_SIZE=4194304 -s DEFAULT_LIBRARY_FUNCS_TO_INCLUDE=['$$ERRNO_CODES']
 endif
 
 SUBDIRS = cpu debug dos fpu monitor gui hardware libs ints misc shell builtin platform aviwriter output agent
@@ -101,3 +105,15 @@ EXTRA_DIST = winres.rc ../contrib/icons/dosbox-x.ico os2res.rc
 # Ensure the macOS universal executables are correctly removed when cleaning
 distclean-local:
 	rm -f dosbox-x-arm64 dosbox-x-x86_64
+
+if !EMSCRIPTEN
+# Build the companion explicitly with build-browsernet.sh. Install it alongside
+# the executable only when present, preserving builds on platforms without Rust.
+install-exec-hook:
+	@for library in libdosbox_nn_browsernet.so libdosbox_nn_browsernet.dylib dosbox_nn_browsernet.dll; do \
+	  if test -f "$(builddir)/$$library"; then \
+	    $(MKDIR_P) "$(DESTDIR)$(bindir)" || exit $$?; \
+	    $(INSTALL_PROGRAM) "$(builddir)/$$library" "$(DESTDIR)$(bindir)/$$library" || exit $$?; \
+	  fi; \
+	done
+endif

@@ -651,22 +651,22 @@ private:
     void getBytes(std::ostream& stream) override {
         SerializeGlobalPOD::getBytes(stream);
         if (!savestate_lean) return;
-        stream.write((const char*)&cmos.bcd, sizeof(cmos.bcd));
-        stream.write((const char*)&cmos.ampm, sizeof(cmos.ampm));
-        stream.write((const char*)&cmos.lock, sizeof(cmos.lock));
-        stream.write((const char*)&cmos.clock, sizeof(cmos.clock));
-        stream.write((const char*)&cmos.alarm, sizeof(cmos.alarm));
-        stream.write((const char*)&cmos.clock_time_t, sizeof(cmos.clock_time_t));
+        NNState::Write(stream, &cmos.bcd, sizeof(cmos.bcd), "&cmos.bcd");
+        NNState::Write(stream, &cmos.ampm, sizeof(cmos.ampm), "&cmos.ampm");
+        NNState::Write(stream, &cmos.lock, sizeof(cmos.lock), "&cmos.lock");
+        WRITE_POD_RECORD_SIZE(&cmos.clock,sizeof(cmos.clock),NN_LAYOUT_C24159A1E0F6);
+        WRITE_POD_RECORD_SIZE(&cmos.alarm,sizeof(cmos.alarm),NN_LAYOUT_BF076F808E22);
+        NNState::Write(stream, &cmos.clock_time_t, sizeof(cmos.clock_time_t), "&cmos.clock_time_t");
     }
     void setBytes(std::istream& stream) override {
         SerializeGlobalPOD::setBytes(stream);
         if (!savestate_lean) return;
-        stream.read((char*)&cmos.bcd, sizeof(cmos.bcd));
-        stream.read((char*)&cmos.ampm, sizeof(cmos.ampm));
-        stream.read((char*)&cmos.lock, sizeof(cmos.lock));
-        stream.read((char*)&cmos.clock, sizeof(cmos.clock));
-        stream.read((char*)&cmos.alarm, sizeof(cmos.alarm));
-        stream.read((char*)&cmos.clock_time_t, sizeof(cmos.clock_time_t));
+        NNState::Read(stream, &cmos.bcd, sizeof(cmos.bcd), "&cmos.bcd");
+        NNState::Read(stream, &cmos.ampm, sizeof(cmos.ampm), "&cmos.ampm");
+        NNState::Read(stream, &cmos.lock, sizeof(cmos.lock), "&cmos.lock");
+        READ_POD_RECORD_SIZE(&cmos.clock,sizeof(cmos.clock),NN_LAYOUT_C24159A1E0F6);
+        READ_POD_RECORD_SIZE(&cmos.alarm,sizeof(cmos.alarm),NN_LAYOUT_BF076F808E22);
+        NNState::Read(stream, &cmos.clock_time_t, sizeof(cmos.clock_time_t), "&cmos.clock_time_t");
     }
 } dummy;
 }

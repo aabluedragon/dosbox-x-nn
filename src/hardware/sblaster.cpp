@@ -550,7 +550,7 @@ struct SB_INFO {
 	 * This array represents the initial contents as seen on my SB16 non-PnP ASP chip (version ID 0x10). */
 	unsigned int sb16asp_ram_contents_index = 0;
 	unsigned char sb16asp_ram_contents[2048];
-	pic_tickindex_t next_check_record_settings = 0;
+	pic_storage_t next_check_record_settings = 0;
 	unsigned char pc98_mixctl_reg = 0x14;
 
 	void gen_input_reset(void);
@@ -4859,7 +4859,7 @@ void POD_Save_Sblaster( std::ostream& stream )
 	// *******************************************
 
 	// - near-pure data
-	WRITE_POD( &sb, sb );
+	WRITE_POD_RECORD(&sb,sb,NN_LAYOUT_8D82D5C074D8);
 
 	// - reloc ptr
 	WRITE_POD( &dma_idx, dma_idx );
@@ -4905,7 +4905,7 @@ void POD_Load_Sblaster( std::istream& stream )
 	//*******************************************
 
 	// - near-pure data
-	READ_POD( &sb, sb );
+	READ_POD_RECORD(&sb,sb,NN_LAYOUT_8D82D5C074D8);
 
 	// - reloc ptr
 	READ_POD( &dma_idx, dma_idx );

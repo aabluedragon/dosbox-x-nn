@@ -495,7 +495,7 @@ Bitu vga_read_p3d5x(Bitu port,Bitu iolen) {
 void POD_Save_VGA_Crtc( std::ostream& stream )
 {
 	// - pure struct data
-	WRITE_POD( &vga.crtc, vga.crtc );
+	WRITE_POD_RECORD(&vga.crtc,vga.crtc,NN_LAYOUT_F70E2808D38B);
  
  
 	// no static globals found
@@ -505,7 +505,7 @@ void POD_Save_VGA_Crtc( std::ostream& stream )
 void POD_Load_VGA_Crtc( std::istream& stream )
 {
 	// - pure struct data
-	READ_POD( &vga.crtc, vga.crtc );
+	READ_POD_RECORD(&vga.crtc,vga.crtc,NN_LAYOUT_F70E2808D38B);
 
 
 	// no static globals found

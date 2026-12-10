@@ -269,11 +269,13 @@ void menu_update_cputype(void) {
     if (!CPU_IsDynamicCore()) {
         allow_prefetch = true;
         allow_pre386 = true;
+#if !defined(C_EMSCRIPTEN)
         if ((cpudecoder == &CPU_Core_Full_Run) ||
             (cpudecoder == &CPU_Core_Simple_Run)) {
             allow_prefetch = false;
             allow_pre386 = false;
         }
+#endif
     }
 
     mainMenu.get_item("cputype_auto").
@@ -3898,6 +3900,14 @@ public:
 		enable_sse2=section->Get_bool("enable sse2");
 		CPU_CycleUp=section->Get_int("cycleup");
 		CPU_CycleDown=section->Get_int("cycledown");
+        Section_prop *network=static_cast<Section_prop *>(control->GetSection("streamnet"));
+        if(network && std::string(network->Get_string("mode"))=="rollback" &&
+            (network->Get_bool("streamnet") || control->opt_streamnet_server>=0 || !control->opt_streamnet_connect.empty())) {
+            if(std::string(section->Get_string("core"))!="normal") {
+                const_cast<Section_prop *>(section)->Get_prop("core")->SetValue("normal");
+                LOG_MSG("RollbackNet: using the portable normal CPU core for native/WASM determinism");
+            }
+        }
 		std::string core(section->Get_string("core"));
 		cpudecoder=&CPU_Core_Normal_Run;
 		safe_strncpy(core_mode,core.c_str(),15);
@@ -4427,7 +4437,7 @@ void GDTDescriptorTable::LoadState(std::istream& stream)
 
 void TaskStateSegment::SaveState( std::ostream& stream )
 {
-	WRITE_POD( &desc.saved, desc.saved );
+	WRITE_POD_RECORD(&desc.saved,desc.saved,NN_LAYOUT_6FC2A6878E0B);
 	WRITE_POD( &selector, selector );
 	WRITE_POD( &base, base );
 	WRITE_POD( &limit, limit );
@@ -4438,7 +4448,7 @@ void TaskStateSegment::SaveState( std::ostream& stream )
 
 void TaskStateSegment::LoadState( std::istream& stream )
 {
-	READ_POD( &desc.saved, desc.saved );
+	READ_POD_RECORD(&desc.saved,desc.saved,NN_LAYOUT_6FC2A6878E0B);
 	READ_POD( &selector, selector );
 	READ_POD( &base, base );
 	READ_POD( &limit, limit );
@@ -5024,7 +5034,7 @@ void getBytes(std::ostream& stream) override
 
 
     // - pure data
-    WRITE_POD( &cpu_regs, cpu_regs );
+    WRITE_POD_RECORD(&cpu_regs,cpu_regs,NN_LAYOUT_01022B48D1B5);
 
     WRITE_POD( &cpu.cpl, cpu.cpl );
     WRITE_POD( &cpu.mpl, cpu.mpl );
@@ -5032,17 +5042,17 @@ void getBytes(std::ostream& stream) override
     WRITE_POD( &cpu.pmode, cpu.pmode );
     cpu.gdt.SaveState(stream);
     cpu.idt.SaveState(stream);
-    WRITE_POD( &cpu.stack, cpu.stack );
-    WRITE_POD( &cpu.code, cpu.code );
+    WRITE_POD_RECORD(&cpu.stack,cpu.stack,NN_LAYOUT_CF1C8A325EC1);
+    WRITE_POD_RECORD(&cpu.code,cpu.code,NN_LAYOUT_7E62D910998C);
     WRITE_POD( &cpu.hlt.cs, cpu.hlt.cs );
     WRITE_POD( &cpu.hlt.eip, cpu.hlt.eip );
-    WRITE_POD( &cpu.exception, cpu.exception );
+    WRITE_POD_RECORD(&cpu.exception,cpu.exception,NN_LAYOUT_8B3CF5BC7543);
     WRITE_POD( &cpu.direction, cpu.direction );
     WRITE_POD( &cpu.trap_skip, cpu.trap_skip );
     WRITE_POD( &cpu.drx, cpu.drx );
     WRITE_POD( &cpu.trx, cpu.trx );
 
-    WRITE_POD( &Segs, Segs );
+    WRITE_POD_RECORD(&Segs,Segs,NN_LAYOUT_EB74CF2F0D2E);
     WRITE_POD( &CPU_Cycles, CPU_Cycles );
     WRITE_POD( &CPU_CycleLeft, CPU_CycleLeft );
     WRITE_POD( &CPU_IODelayRemoved, CPU_IODelayRemoved );
@@ -5067,15 +5077,15 @@ void getBytes(std::ostream& stream) override
         const int64_t cmax = (int64_t)CPU_CycleMax;
         const double pic_hi = (double)rdtsc_pic_base;
         const double pic_lo = (double)(rdtsc_pic_base - (pic_tickindex_t)pic_hi);
-        stream.write(reinterpret_cast<const char*>(&cmax), sizeof(cmax));
-        stream.write(reinterpret_cast<const char*>(&rdtsc_count_base), sizeof(rdtsc_count_base));
-        stream.write(reinterpret_cast<const char*>(&pic_hi), sizeof(pic_hi));
-        stream.write(reinterpret_cast<const char*>(&pic_lo), sizeof(pic_lo));
+        NNState::Write(stream, &cmax, sizeof(cmax), "&cmax");
+        NNState::Write(stream, &rdtsc_count_base, sizeof(rdtsc_count_base), "&rdtsc_count_base");
+        NNState::Write(stream, &pic_hi, sizeof(pic_hi), "&pic_hi");
+        NNState::Write(stream, &pic_lo, sizeof(pic_lo), "&pic_lo");
         /* the speed change still to come (RollbackNet schedules them ahead): a machine that loads this learns it */
         uint32_t at = 0, speed = 0;
         if (!STREAMNET_PendingSpeed(at, speed)) at = speed = 0;
-        stream.write(reinterpret_cast<const char*>(&at), sizeof(at));
-        stream.write(reinterpret_cast<const char*>(&speed), sizeof(speed));
+        NNState::Write(stream, &at, sizeof(at), "&at");
+        NNState::Write(stream, &speed, sizeof(speed), "&speed");
     }
 }
 
@@ -5098,7 +5108,7 @@ void setBytes(std::istream& stream) override
 
 
     // - pure data
-    READ_POD( &cpu_regs, cpu_regs );
+    READ_POD_RECORD(&cpu_regs,cpu_regs,NN_LAYOUT_01022B48D1B5);
 
     READ_POD( &cpu.cpl, cpu.cpl );
     READ_POD( &cpu.mpl, cpu.mpl );
@@ -5106,17 +5116,17 @@ void setBytes(std::istream& stream) override
     READ_POD( &cpu.pmode, cpu.pmode );
     cpu.gdt.LoadState(stream);
     cpu.idt.LoadState(stream);
-    READ_POD( &cpu.stack, cpu.stack );
-    READ_POD( &cpu.code, cpu.code );
+    READ_POD_RECORD(&cpu.stack,cpu.stack,NN_LAYOUT_CF1C8A325EC1);
+    READ_POD_RECORD(&cpu.code,cpu.code,NN_LAYOUT_7E62D910998C);
     READ_POD( &cpu.hlt.cs, cpu.hlt.cs );
     READ_POD( &cpu.hlt.eip, cpu.hlt.eip );
-    READ_POD( &cpu.exception, cpu.exception );
+    READ_POD_RECORD(&cpu.exception,cpu.exception,NN_LAYOUT_8B3CF5BC7543);
     READ_POD( &cpu.direction, cpu.direction );
     READ_POD( &cpu.trap_skip, cpu.trap_skip );
     READ_POD( &cpu.drx, cpu.drx );
     READ_POD( &cpu.trx, cpu.trx );
 
-    READ_POD( &Segs, Segs );
+    READ_POD_RECORD(&Segs,Segs,NN_LAYOUT_EB74CF2F0D2E);
     READ_POD( &CPU_Cycles, CPU_Cycles );
     READ_POD( &CPU_CycleLeft, CPU_CycleLeft );
     READ_POD( &CPU_IODelayRemoved, CPU_IODelayRemoved );
@@ -5136,21 +5146,21 @@ void setBytes(std::istream& stream) override
 	POD_Load_CPU_Paging(stream);
     {
         int64_t cmax = 0; uint64_t count = 0; double pic_hi = 0, pic_lo = 0;
-        stream.read(reinterpret_cast<char*>(&cmax), sizeof(cmax));
-        const bool got = stream.gcount() == (std::streamsize)sizeof(cmax);
+        NNState::Read(stream, &cmax, sizeof(cmax), "&cmax");
+        const bool got = NNState::ReadCount(stream) == (std::streamsize)sizeof(cmax);
         if (got) {
-            stream.read(reinterpret_cast<char*>(&count), sizeof(count));
-            stream.read(reinterpret_cast<char*>(&pic_hi), sizeof(pic_hi));
-            stream.read(reinterpret_cast<char*>(&pic_lo), sizeof(pic_lo));
+            NNState::Read(stream, &count, sizeof(count), "&count");
+            NNState::Read(stream, &pic_hi, sizeof(pic_hi), "&pic_hi");
+            NNState::Read(stream, &pic_lo, sizeof(pic_lo), "&pic_lo");
         }
-        if (got && stream.gcount() == (std::streamsize)sizeof(pic_lo) && streamnet_rollback_active && cmax > 0) {
+        if (got && NNState::ReadCount(stream) == (std::streamsize)sizeof(pic_lo) && streamnet_rollback_active && cmax > 0) {
             CPU_CycleMax = (cpu_cycles_count_t)cmax;
             rdtsc_count_base = count;
             rdtsc_pic_base = (pic_tickindex_t)pic_hi + (pic_tickindex_t)pic_lo;
             uint32_t at = 0, speed = 0;
-            stream.read(reinterpret_cast<char*>(&at), sizeof(at));
-            stream.read(reinterpret_cast<char*>(&speed), sizeof(speed));
-            if (stream.gcount() == (std::streamsize)sizeof(speed) && speed != 0) STREAMNET_ScheduleSpeed(at, speed);
+            NNState::Read(stream, &at, sizeof(at), "&at");
+            NNState::Read(stream, &speed, sizeof(speed), "&speed");
+            if (NNState::ReadCount(stream) == (std::streamsize)sizeof(speed) && speed != 0) STREAMNET_ScheduleSpeed(at, speed);
         }
         stream.clear();
     }

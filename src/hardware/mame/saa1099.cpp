@@ -492,8 +492,8 @@ void saa1099_device::SaveState( std::ostream& stream )
 	WRITE_POD( &m_all_ch_enable, m_all_ch_enable );
 	WRITE_POD( &m_sync_state, m_sync_state );
 	WRITE_POD( &m_selected_reg, m_selected_reg );
-	WRITE_POD( &m_channels, m_channels );
-	WRITE_POD( &m_noise, m_noise );
+	WRITE_POD_RECORD(&m_channels,m_channels,NN_LAYOUT_BC1A8D291799);
+	WRITE_POD_RECORD(&m_noise,m_noise,NN_LAYOUT_34797FF9C17D);
 	WRITE_POD( &m_sample_rate, m_sample_rate );
 	WRITE_POD( &m_master_clock, m_master_clock );
 }
@@ -514,8 +514,8 @@ void saa1099_device::LoadState( std::istream& stream )
 	READ_POD( &m_all_ch_enable, m_all_ch_enable );
 	READ_POD( &m_sync_state, m_sync_state );
 	READ_POD( &m_selected_reg, m_selected_reg );
-	READ_POD( &m_channels, m_channels );
-	READ_POD( &m_noise, m_noise );
+	READ_POD_RECORD(&m_channels,m_channels,NN_LAYOUT_BC1A8D291799);
+	READ_POD_RECORD(&m_noise,m_noise,NN_LAYOUT_34797FF9C17D);
 	READ_POD( &m_sample_rate, m_sample_rate );
 	READ_POD( &m_master_clock, m_master_clock );
 }

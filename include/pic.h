@@ -47,18 +47,40 @@ unsigned int PIC_parse_IRQ_hack_string(const char *str);
 extern Bitu PIC_IRQCheck;
 extern Bitu PIC_Ticks;
 
+// Preserve the legacy native save-file layout of time fields while every
+// arithmetic operation uses the same binary64 precision as the browser.
 #if defined(HAS_LONG_DOUBLE)
-typedef long double pic_tickindex_t;
-# define pic_tickfmod fmodl
+struct PicTickStorage {
+    long double value;
+    PicTickStorage(double v=0) : value(v) {}
+    operator double() const { return static_cast<double>(value); }
+    PicTickStorage& operator=(double v) {value=v;return *this;}
+    PicTickStorage& operator+=(double v) {value=static_cast<double>(value)+v;return *this;}
+    PicTickStorage& operator-=(double v) {value=static_cast<double>(value)-v;return *this;}
+    PicTickStorage& operator*=(double v) {value=static_cast<double>(value)*v;return *this;}
+    PicTickStorage& operator/=(double v) {value=static_cast<double>(value)/v;return *this;}
+    PicTickStorage& operator++() {return *this+=1.0;}
+    PicTickStorage& operator--() {return *this-=1.0;}
+    double operator++(int) {double old=*this;*this+=1.0;return old;}
+    double operator--(int) {double old=*this;*this-=1.0;return old;}
+};
+static_assert(sizeof(PicTickStorage)==sizeof(long double),"legacy timing storage size");
+static_assert(alignof(PicTickStorage)==alignof(long double),"legacy timing storage alignment");
+static_assert(std::is_trivially_copyable<PicTickStorage>::value,"legacy timing storage must remain POD-copyable");
+namespace NNState { template<> struct SpecialFloat<PicTickStorage> : std::true_type {}; }
+typedef PicTickStorage pic_storage_t;
 #else
-typedef double pic_tickindex_t;
-# define pic_tickfmod fmod
+typedef double pic_storage_t;
 #endif
+
+// Guest event times use one IEEE-754 representation on native and WASM.
+// Host extended precision otherwise changes IRQ/retrace ordering between builds.
+typedef double pic_tickindex_t;
+#define pic_tickfmod fmod
 
 pic_tickindex_t PIC_GetCurrentEventTime(void);
 
 static INLINE pic_tickindex_t PIC_TickIndex(void) {
-#if defined(__EMSCRIPTEN__)
 	/* called on every VGA status poll among much else; CPU_CycleMax only
 	 * changes a few times a second, so trade the division for a multiply
 	 * by a cached reciprocal */
@@ -69,9 +91,6 @@ static INLINE pic_tickindex_t PIC_TickIndex(void) {
 		recip = (pic_tickindex_t)1.0 / (pic_tickindex_t)CPU_CycleMax;
 	}
 	return ((pic_tickindex_t)(CPU_CycleMax-CPU_CycleLeft-CPU_Cycles)) * recip;
-#else
-	return ((pic_tickindex_t)(CPU_CycleMax-CPU_CycleLeft-CPU_Cycles)) / ((pic_tickindex_t)CPU_CycleMax);
-#endif
 }
 
 static INLINE Bits PIC_TickIndexND(void) {

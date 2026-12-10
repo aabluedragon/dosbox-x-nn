@@ -2813,12 +2813,12 @@ const char pod_name[32] = "GUS";
 	WRITE_POD( &pantable, pantable );
 
 	// - pure struct data
-	WRITE_POD( &myGUS, myGUS );
+	WRITE_POD_RECORD(&myGUS,myGUS,NN_LAYOUT_1A344EE1DD44);
 
 
 	// - pure data
 	for( int lcv=0; lcv<32; lcv++ ) {
-		WRITE_POD( guschan[lcv], *guschan[lcv] );
+		WRITE_POD_RECORD(guschan[lcv],*guschan[lcv],NN_LAYOUT_37FAA881CB21);
 	}
 
 	// *******************************************
@@ -2867,12 +2867,12 @@ void POD_Load_GUS( std::istream& stream )
 	READ_POD( &vol16bit, vol16bit );
 	READ_POD( &pantable, pantable );
 
-	READ_POD( &myGUS, myGUS );
+	READ_POD_RECORD(&myGUS,myGUS,NN_LAYOUT_1A344EE1DD44);
 
 	for( int lcv=0; lcv<32; lcv++ ) {
 		if( !guschan[lcv] ) continue;
 
-		READ_POD( guschan[lcv], *guschan[lcv] );
+		READ_POD_RECORD(guschan[lcv],*guschan[lcv],NN_LAYOUT_37FAA881CB21);
 	}
 
 

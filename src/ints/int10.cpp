@@ -1948,7 +1948,7 @@ class SerializeInt10 : public SerializeGlobalPOD
 public:
     SerializeInt10() : SerializeGlobalPOD("Int10")
     {
-        registerPOD(int10);
+        REGISTER_POD_RECORD(int10,NN_LAYOUT_6FAD8741FA37);
         //registerPOD(CurMode);
         //registerPOD(call_10);
         //registerPOD(warned_ff);
@@ -1960,17 +1960,17 @@ private:
         SerializeGlobalPOD::getBytes(stream);
         uint8_t table; uint16_t entry;
         INT10_GetCurModeRef(table, entry);
-        stream.write(reinterpret_cast<const char*>(&table), sizeof(table));
-        stream.write(reinterpret_cast<const char*>(&entry), sizeof(entry));
+        NNState::Write(stream, &table, sizeof(table), "&table");
+        NNState::Write(stream, &entry, sizeof(entry), "&entry");
     }
     void setBytes(std::istream& stream) override
     {
         SerializeGlobalPOD::setBytes(stream);
         uint8_t table = 0xFF; uint16_t entry = 0xFFFF;
-        stream.read(reinterpret_cast<char*>(&table), sizeof(table));
-        if (stream.gcount() == (std::streamsize)sizeof(table)) {
-            stream.read(reinterpret_cast<char*>(&entry), sizeof(entry));
-            if (stream.gcount() == (std::streamsize)sizeof(entry) && table != 0xFF) INT10_SetCurModeRef(table, entry);
+        NNState::Read(stream, &table, sizeof(table), "&table");
+        if (NNState::ReadCount(stream) == (std::streamsize)sizeof(table)) {
+            NNState::Read(stream, &entry, sizeof(entry), "&entry");
+            if (NNState::ReadCount(stream) == (std::streamsize)sizeof(entry) && table != 0xFF) INT10_SetCurModeRef(table, entry);
         }
         stream.clear();
     }

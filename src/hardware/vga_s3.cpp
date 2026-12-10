@@ -830,7 +830,7 @@ void SetClock_S3(Bitu which,Bitu target) {
 void POD_Save_VGA_S3( std::ostream& stream )
 {
 	// - pure struct data
-	WRITE_POD( &vga.s3, vga.s3 );
+	WRITE_POD_RECORD(&vga.s3,vga.s3,NN_LAYOUT_0CA3B60FA6D9);
 
 	//*****************************************
 	//*****************************************
@@ -841,7 +841,7 @@ void POD_Save_VGA_S3( std::ostream& stream )
 void POD_Load_VGA_S3( std::istream& stream )
 {
 	// - pure struct data
-	READ_POD( &vga.s3, vga.s3 );
+	READ_POD_RECORD(&vga.s3,vga.s3,NN_LAYOUT_0CA3B60FA6D9);
 
 	//*****************************************
 	//*****************************************

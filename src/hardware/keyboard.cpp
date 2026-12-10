@@ -2690,16 +2690,16 @@ void PC98_Mouse_SaveState(std::ostream& stream) {
         pc98_mouse_8255.latchOutPortC,      pc98_mouse_8255.mode };
     const uint32_t rate = pc98_mouse_rate_hz;
 
-    stream.write(reinterpret_cast<const char*>(regs), sizeof(regs));
-    stream.write(reinterpret_cast<const char*>(&rate), sizeof(rate));
+    NNState::Write(stream, regs, sizeof(regs), "regs");
+    NNState::Write(stream, &rate, sizeof(rate), "&rate");
 }
 
 void PC98_Mouse_LoadState(std::istream& stream) {
     uint8_t regs[11];
     uint32_t rate = 0;
 
-    stream.read(reinterpret_cast<char*>(regs), sizeof(regs));
-    stream.read(reinterpret_cast<char*>(&rate), sizeof(rate));
+    NNState::Read(stream, regs, sizeof(regs), "regs");
+    NNState::Read(stream, &rate, sizeof(rate), "&rate");
     if (!stream) { /* saved before the bus mouse was part of the state */
         stream.clear();
         return;

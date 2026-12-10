@@ -1,6 +1,11 @@
 # Main Makefile for DOSBox-X
 
-EXTRA_DIST = autogen.sh
+EXTRA_DIST = autogen.sh build-browsernet.sh src/browsernet/Cargo.toml src/browsernet/Cargo.lock \
+ src/browsernet/src/lib.rs src/browsernet/src/demux.rs src/browsernet/src/ffi.rs \
+ src/browsernet/src/framing.rs src/browsernet/src/rtc.rs src/browsernet/src/socket.rs src/browsernet/src/transport.rs \
+ src/browsernet/examples/client.rs src/browsernet/examples/echo.rs \
+ tools/generate_portable_layouts.py tests/portable_state_fixture.cpp tests/portable_state_tests.py \
+ tests/browsernet_serial_echo.asm tests/browsernet_serial_probe.asm tests/rollbacknet_guest_probe.asm
 SUBDIRS = src include
 
 if MACOSX

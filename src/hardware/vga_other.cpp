@@ -1466,7 +1466,7 @@ void VGA_SetupOther(void) {
 void POD_Save_VGA_Other( std::ostream& stream )
 {
 	// - pure struct data
-	WRITE_POD( &vga.other, vga.other );
+	WRITE_POD_RECORD(&vga.other,vga.other,NN_LAYOUT_3C75CBBE3E82);
 
 	//****************************************
 	//****************************************
@@ -1483,7 +1483,7 @@ void POD_Save_VGA_Other( std::ostream& stream )
 void POD_Load_VGA_Other( std::istream& stream )
 {
 	// - pure struct data
-	READ_POD( &vga.other, vga.other );
+	READ_POD_RECORD(&vga.other,vga.other,NN_LAYOUT_3C75CBBE3E82);
 
 	//****************************************
 	//****************************************

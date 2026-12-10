@@ -271,7 +271,7 @@ void VGA_UnsetupGFX(void) {
 void POD_Save_VGA_Gfx( std::ostream& stream )
 {
 	// - pure struct data
-	WRITE_POD( &vga.gfx, vga.gfx );
+	WRITE_POD_RECORD(&vga.gfx,vga.gfx,NN_LAYOUT_8BEE43FA9877);
 
 	//*******************************************
 	//*******************************************
@@ -284,7 +284,7 @@ void POD_Save_VGA_Gfx( std::ostream& stream )
 void POD_Load_VGA_Gfx( std::istream& stream )
 {
 	// - pure struct data
-	READ_POD( &vga.gfx, vga.gfx );
+	READ_POD_RECORD(&vga.gfx,vga.gfx,NN_LAYOUT_8BEE43FA9877);
 
 	//*******************************************
 	//*******************************************

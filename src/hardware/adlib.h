@@ -20,6 +20,7 @@
 #ifndef DOSBOX_ADLIB_H
 #define DOSBOX_ADLIB_H
 
+#include "portable_state.h"
 #include "dosbox.h"
 #include "mixer.h"
 #include "inout.h"
@@ -31,6 +32,8 @@
 namespace Adlib {
 
 class Timer {
+    template<uint64_t> friend struct NNState::Layout;
+
 	//Rounded down start time
 	double start = 0;
 	//Time when you overflow

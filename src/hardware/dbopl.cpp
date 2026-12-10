@@ -1599,7 +1599,7 @@ void Handler::SaveState( std::ostream& stream )
 	// dbopl.h
 
 	// - near-pure data
-	WRITE_POD( &chip, chip );
+	WRITE_POD_RECORD(&chip,chip,NN_LAYOUT_554835BDC2E0);
 
 
 
@@ -1649,7 +1649,7 @@ void Handler::LoadState( std::istream& stream )
 	// dbopl.h
 
 	// - near-pure data
-	READ_POD( &chip, chip );
+	READ_POD_RECORD(&chip,chip,NN_LAYOUT_554835BDC2E0);
 
 
 

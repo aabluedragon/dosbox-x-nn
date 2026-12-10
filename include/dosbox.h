@@ -357,17 +357,19 @@ void ApplyPreventCapMenu(void);
 #ifndef SAVE_STATE_H_INCLUDED
 #define SAVE_STATE_H_INCLUDED
 
+#include "portable_state.h"
+
 #define WRITE_POD(x,y) \
-	stream.write(reinterpret_cast<const char*>( (x) ), sizeof( (y) ) );
+	NNState::Write(stream,(x),sizeof(y),#x);
 
 #define WRITE_POD_SIZE(x,y) \
-	stream.write(reinterpret_cast<const char*>( (x) ), (y) );
+	NNState::Write(stream,(x),(y),#x);
 
 #define READ_POD(x,y) \
-	stream.read(reinterpret_cast<char*>( (x) ), sizeof( (y) ) );
+	NNState::Read(stream,(x),sizeof(y),#x);
 
 #define READ_POD_SIZE(x,y) \
-	stream.read(reinterpret_cast<char*>( (x) ), (y) );
+	NNState::Read(stream,(x),(y),#x);
 
 
 
@@ -400,6 +402,8 @@ public:
      * keeps page by page. For the same build and process only. */
     void saveLean(std::string& out);
     bool loadLean(const std::string& in);
+    bool savePortable(std::vector<uint8_t>& out,std::string& error);
+    bool loadPortable(const std::vector<uint8_t>& in,std::string& error);
 
 private:
     SaveState() {}
@@ -463,19 +467,23 @@ private:
     struct POD
     {
         template <class T>
-        POD(T& pod) : address(&pod), size(sizeof(T)) {}
+        POD(T& pod) : address(&pod), size(sizeof(T)),
+            write([](std::ostream& s,const void *p){NNState::Write(s,static_cast<const T *>(p),sizeof(T),"registered POD");}),
+            read([](std::istream& s,void *p){NNState::Read(s,static_cast<T *>(p),sizeof(T),"registered POD");}) {}
         void* address;
         size_t size;
+        void (*write)(std::ostream&,const void*);
+        void (*read)(std::istream&,void*);
     };
 
     static inline void WriteGlobalPOD(std::ostream& stream, const POD& data)
     {
-        stream.write(static_cast<const char*>(data.address), data.size);
+        data.write(stream,data.address);
     }
 
     static inline void ReadGlobalPOD(std::istream& stream, POD& data)
     {
-        stream.read(static_cast<char*>(data.address), data.size);
+        data.read(stream,data.address);
     }
 
     std::vector<POD> podRef;
@@ -486,7 +494,7 @@ template <class T>
 inline
 void writePOD(std::ostream& stream, const T& data)
 {
-    stream.write(reinterpret_cast<const char*>(&data), sizeof(T));
+    NNState::Write(stream,&data,sizeof(T),"writePOD");
 }
 
 
@@ -494,7 +502,7 @@ template <class T>
 inline
 void readPOD(std::istream& stream, T& data)
 {
-    stream.read(reinterpret_cast<char*>(&data), sizeof(T));
+    NNState::Read(stream,&data,sizeof(T),"readPOD");
 }
 
 
@@ -503,7 +511,7 @@ void writeString(std::ostream& stream, const std::string& data)
 {
     const size_t stringSize = data.size();
     writePOD(stream, stringSize);
-    stream.write(data.c_str(), stringSize * sizeof(std::string::value_type));
+    NNState::Write(stream,data.c_str(),stringSize,"string bytes");
 }
 
 
@@ -512,8 +520,9 @@ void readString(std::istream& stream, std::string& data)
 {
     size_t stringSize = 0;
     readPOD(stream, stringSize);
+    if(savestate_portable && stringSize>NNState::MaxBytes) throw std::runtime_error("portable string is too large");
     data.resize(stringSize);
-    stream.read(&data[0], stringSize * sizeof(std::string::value_type));
+    NNState::Read(stream,&data[0],stringSize,"string bytes");
 }
 #endif //SAVE_STATE_H_INCLUDED
 

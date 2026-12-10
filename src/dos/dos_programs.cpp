@@ -39,6 +39,7 @@ bool NN_Lockdown(void);    /* src/hardware/remoteplay.cpp: this copy plays for a
 #include "menudef.h"
 #include "programs.h"
 #include "capture_video.h"
+#include "browsernet.h"
 #include "support.h"
 #include "drives.h"
 #include "cross.h"
@@ -10105,6 +10106,26 @@ int flagged_restore(char* zip)
 }
 
 #if !defined(OSFREE)
+class WEBNET : public Program {
+public:
+    void Run() override {
+#if (defined(C_SDL2_NET) && C_SDL2_NET) || (defined(C_SDL_NET) && C_SDL_NET)
+        std::string hostname = "localhost";
+        if (cmd->GetCount() > 1 || cmd->FindExist("/?")) { WriteOut("WEBNET [public-hostname]\nShows browser endpoints on active multiplayer UDP ports.\n"); return; }
+        if (cmd->GetCount()) cmd->FindCommand(1,hostname);
+        if (hostname.empty() || hostname.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != std::string::npos) {
+            WriteOut("WEBNET: expected an IPv4 address or hostname.\n"); return;
+        }
+        std::string status = BrowserNet_Status(hostname);
+        if (status.empty()) WriteOut("No browser endpoint. Start a multiplayer server and install the browser transport library.\n");
+        else WriteOut("%s",status.c_str());
+#else
+        WriteOut("Browser networking needs an SDL_net build.\n");
+#endif
+    }
+};
+static void WEBNET_ProgramStart(Program **make) { *make = new WEBNET; }
+
 class CAPTURE : public Program {
     void help() {
         WriteOut("CAPTURE START [options] | STOP | STATUS\n"
@@ -10392,6 +10413,7 @@ void Add_VFiles(bool usecp) {
 	PROGRAMS_MakeFile("CFGTOOL.COM",CFGTOOL_ProgramStart,"/SYSTEM/");
 	PROGRAMS_MakeFile("FLAGSAVE.COM", FLAGSAVE_ProgramStart,"/SYSTEM/");
 	PROGRAMS_MakeFile("CAPTURE.COM", CAPTURE_ProgramStart,"/SYSTEM/");
+    PROGRAMS_MakeFile("WEBNET.COM", WEBNET_ProgramStart,"/SYSTEM/");
 # if defined C_DEBUG
 	PROGRAMS_MakeFile("NMITEST.COM",NMITEST_ProgramStart,"/DEBUG/");
 	PROGRAMS_MakeFile("INT2FDBG.COM",INT2FDBG_ProgramStart,"/DEBUG/");

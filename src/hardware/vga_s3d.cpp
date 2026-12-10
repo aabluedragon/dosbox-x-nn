@@ -974,9 +974,9 @@ void S3D_Reset(void) {
 }
 
 void POD_Save_VGA_S3D(std::ostream& stream) {
-	WRITE_POD(&s3d, s3d);
+	WRITE_POD_RECORD(&s3d,s3d,NN_LAYOUT_F73A50E3333B);
 }
 
 void POD_Load_VGA_S3D(std::istream& stream) {
-	READ_POD(&s3d, s3d);
+	READ_POD_RECORD(&s3d,s3d,NN_LAYOUT_F73A50E3333B);
 }

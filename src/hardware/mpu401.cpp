@@ -874,7 +874,7 @@ void POD_Save_MPU401( std::ostream& stream )
 	//*******************************************
 
 	// - pure data
-	WRITE_POD( &mpu, mpu );
+	WRITE_POD_RECORD(&mpu,mpu,NN_LAYOUT_643807FCF507);
 }
 
 
@@ -898,5 +898,5 @@ void POD_Load_MPU401( std::istream& stream )
 	//************************************************
 
 	// - pure data
-	READ_POD( &mpu, mpu );
+	READ_POD_RECORD(&mpu,mpu,NN_LAYOUT_643807FCF507);
 }

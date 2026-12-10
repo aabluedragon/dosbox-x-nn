@@ -299,7 +299,7 @@ public:
     SerializeStick() : SerializeGlobalPOD("Joystick")
     {
         registerPOD(joytype);
-        registerPOD(stick);
+        REGISTER_POD_RECORD(stick,NN_LAYOUT_114B7CB67713);
         registerPOD(last_write);
         registerPOD(write_active);
         registerPOD(swap34);
