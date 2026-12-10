@@ -3901,11 +3901,11 @@ public:
 		CPU_CycleUp=section->Get_int("cycleup");
 		CPU_CycleDown=section->Get_int("cycledown");
         Section_prop *network=static_cast<Section_prop *>(control->GetSection("streamnet"));
-        if(network && std::string(network->Get_string("mode"))=="rollback" &&
+        if(network && (std::string(network->Get_string("mode"))=="rollback" || std::string(network->Get_string("mode"))=="lockstep") &&
             (network->Get_bool("streamnet") || control->opt_streamnet_server>=0 || !control->opt_streamnet_connect.empty())) {
             if(std::string(section->Get_string("core"))!="normal") {
                 const_cast<Section_prop *>(section)->Get_prop("core")->SetValue("normal");
-                LOG_MSG("RollbackNet: using the portable normal CPU core for native/WASM determinism");
+                LOG_MSG("Netplay: using the portable normal CPU core for native/WASM determinism");
             }
         }
 		std::string core(section->Get_string("core"));
@@ -5153,14 +5153,18 @@ void setBytes(std::istream& stream) override
             NNState::Read(stream, &pic_hi, sizeof(pic_hi), "&pic_hi");
             NNState::Read(stream, &pic_lo, sizeof(pic_lo), "&pic_lo");
         }
-        if (got && NNState::ReadCount(stream) == (std::streamsize)sizeof(pic_lo) && streamnet_rollback_active && cmax > 0) {
-            CPU_CycleMax = (cpu_cycles_count_t)cmax;
-            rdtsc_count_base = count;
-            rdtsc_pic_base = (pic_tickindex_t)pic_hi + (pic_tickindex_t)pic_lo;
+        if (got && NNState::ReadCount(stream) == (std::streamsize)sizeof(pic_lo)) {
+            // Every writer emits this tail. Consume it for InputNet and disk
+            // loads too, even when no rollback speed schedule is active.
             uint32_t at = 0, speed = 0;
             NNState::Read(stream, &at, sizeof(at), "&at");
             NNState::Read(stream, &speed, sizeof(speed), "&speed");
-            if (NNState::ReadCount(stream) == (std::streamsize)sizeof(speed) && speed != 0) STREAMNET_ScheduleSpeed(at, speed);
+            if ((streamnet_rollback_active || savestate_portable) && cmax > 0) {
+                CPU_CycleMax = (cpu_cycles_count_t)cmax;
+                rdtsc_count_base = count;
+                rdtsc_pic_base = (pic_tickindex_t)pic_hi + (pic_tickindex_t)pic_lo;
+            }
+            if (streamnet_rollback_active && NNState::ReadCount(stream) == (std::streamsize)sizeof(speed) && speed != 0) STREAMNET_ScheduleSpeed(at, speed);
         }
         stream.clear();
     }

@@ -955,6 +955,7 @@ bool ConnectToServer(char const *strAddr) {
 
 		// Select an anonymous UDP port
 		ipxClientSocket = SDLNet_UDP_Open(0);
+        if(ipxClientSocket)BrowserNet_Attach(ipxClientSocket,0,BrowserNetMode::Ipx);
 		if(ipxClientSocket) {
 			// Bind UDP port to address to channel
 			UDPChannel = SDLNet_UDP_Bind(ipxClientSocket,-1,&ipxServConnIp);
@@ -1007,7 +1008,7 @@ bool ConnectToServer(char const *strAddr) {
 
 				while(true) {
 					elapsed = GetTicks() - ticks;
-					if(elapsed > 5000) {
+					if(elapsed > (std::getenv("NN_BROWSER_CLIENT")?180000:5000)) {
 						LOG_MSG("Timeout connecting to server at %s", strAddr);
 						BrowserNet_UDPClose(ipxClientSocket);
 

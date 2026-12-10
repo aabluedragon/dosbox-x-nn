@@ -36,18 +36,32 @@
 </details>
 <details style="padding:0 16px 8px">
   <summary>Multiplayer</summary>
+  <p><label>Role <select id="netRole"><option value="join">Join</option><option value="host">Host in this browser</option></select></label></p>
   <p><label>Play mode <select id="netMode">
     <option value="">Offline</option><option value="ipx">IPXNET</option>
-    <option value="streamnet">StreamNet</option><option value="rollback">RollbackNet</option>
+    <option value="inputnet">InputNet</option><option value="streamnet">StreamNet</option><option value="rollback">RollbackNet</option>
     <option value="serial">Serial nullmodem</option>
   </select></label>
-  <label>Transport <select id="netTransport"><option value="webtransport">WebTransport</option><option value="webrtc">WebRTC</option></select></label></p>
+  <label>Transport <select id="netTransport"><option value="direct">Direct WebRTC (manual/helper/site)</option><option value="webtransport" selected>WebTransport</option><option value="webrtc">WebRTC</option></select></label></p>
   <p><label>Host <input id="netUrl" placeholder="https://host:213" size="32"></label>
   <label>Certificate SHA-256 <input id="netHash" size="66" autocomplete="off" spellcheck="false"></label></p>
   <p>Copy the address and certificate fingerprint from WEBNET on the native host.
      IPXNET and RollbackNet need the same game files on both sides. StreamNet runs the game on the host.
      For nullmodem, configure the native host with sock:1.
      RollbackNet runs the game on each participant and requires matching emulator settings.</p>
+<div id="hostingOptions" hidden>
+ <p>Browser hosts use direct WebRTC. Exchange connection details manually or through a signaling service.</p>
+ <p><label>Game port <input id="hostPort" type="number" min="1" max="65535" value="2130"></label>
+ <label>Signaling <select id="signalMethod"><option value="manual">Manual invitations</option><option value="udp">UDP-only helper</option><option value="website">Existing website</option></select></label></p>
+ <p><label>Optional STUN URL <input id="iceUrl" placeholder="stun:helper:2130" size="35"></label></p>
+ <p><label>Signaling URL <input id="signalUrl" placeholder="https://helper:2130 or wss://website/signal" size="48"></label></p>
+ <p><label>Room <input id="signalRoom" maxlength="64"></label>
+ <label>Join token <input id="signalToken" type="password" maxlength="64" autocomplete="off"></label></p>
+ <p><button id="createInvite" type="button" disabled>Create player invitation</button>
+ <button id="applyAnswer" type="button" disabled>Apply offer / answer</button></p>
+ <textarea id="signalCode" spellcheck="false" style="width:95%;height:90px" aria-label="Invitation or answer"></textarea>
+ <p id="signalStatus"></p>
+</div>
 </details>
 <div id="stage"><canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas></div>
 <div class="note">
@@ -131,18 +145,56 @@ window.dosboxLog = (n = 50) => logRing.slice(-n).join('\n');
 
 /* ---- worker ---- */
 let network = null, networkSocket = 0, pendingNetwork = [], pendingNetworkBytes = 0;
-function deliverNetwork(packet) {
-  if (!networkSocket) {
-    if (pendingNetworkBytes + packet.length > 4*1024*1024 || pendingNetwork.length >= 2048) {
-      if (network?.mode === 'serial') { network.close(); setStatus('Serial connection receive queue is full.'); }
-      return;
+let hostingPort=0, signalingSession=null;
+const hostOptions=document.getElementById('hostingOptions');
+const updateHostOptions=()=>{hostOptions.hidden=document.getElementById('netRole').value!=='host'&&document.getElementById('netTransport').value!=='direct';};
+document.getElementById('netRole').addEventListener('change',updateHostOptions);document.getElementById('netTransport').addEventListener('change',updateHostOptions);
+function deliverNetwork(packet,source) {
+  if(!networkSocket){
+    if(pendingNetworkBytes+packet.length>4*1024*1024||pendingNetwork.length>=2048){
+      if(network?.mode==='serial'){network.close();setStatus('Serial receive queue is full.');}return;
     }
-    pendingNetwork.push(packet); pendingNetworkBytes += packet.length; return;
+    pendingNetwork.push({packet,source});pendingNetworkBytes+=packet.length;return;
   }
-  const data = packet.slice().buffer;
-  worker.postMessage({type:'network-receive',id:networkSocket,data},[data]);
+  const data=packet.slice().buffer;
+  worker.postMessage({type:'network-receive',id:networkSocket,data,...source},[data]);
 }
-window.addEventListener('pagehide',()=>network?.close());
+async function startBrowserHost(mode,port,hosting=true){
+ const {BrowserGameHost}=await import('./browserhost.js');
+ const {connectSignaling,HostSignaling,GuestSignaling,randomToken}=await import('./signaling.js');
+ const method=document.getElementById('signalMethod').value;
+ const iceUrl=document.getElementById('iceUrl').value.trim();if(iceUrl&&!/^stun:[a-z0-9.-]+:\d+$/i.test(iceUrl))throw new Error('Invalid STUN URL');
+ let iceServers=iceUrl?[{urls:iceUrl}]:[];
+ if(method==='udp'){
+  const url=new URL(document.getElementById('signalUrl').value);
+  iceServers=[{urls:`stun:${url.hostname}:${url.port||443}`}];
+ }
+ const host=new BrowserGameHost({mode,iceServers,gameHost:hosting,
+  onPacket:(peer,data)=>deliverNetwork(data,hosting?{host:(0xf0000000|peer)>>>0,port}:undefined),
+  onPeer:(peer,alive)=>{worker.postMessage({type:'network-peer-state',peer,alive});if(!hosting&&!alive)worker.postMessage({type:'network-disconnected',id:networkSocket});}});
+ document.getElementById('createInvite').disabled=false;document.getElementById('applyAnswer').disabled=false;
+ document.getElementById('createInvite').onclick=async()=>{
+  try{const {encodeInvitation}=await import('./signaling.js');const offer=await host.createOffer();document.getElementById('signalCode').value=encodeInvitation(offer);document.getElementById('signalStatus').textContent='Save this invitation as a JSON file for the native client, then paste its answer here.';}
+  catch(e){document.getElementById('signalStatus').textContent=e.message;}
+ };
+ document.getElementById('applyAnswer').onclick=async()=>{
+  try{const {decodeInvitation,encodeInvitation}=await import('./signaling.js');const answer=decodeInvitation(document.getElementById('signalCode').value);const description=answer.description||answer;if(description.type==='offer'){const result=await host.acceptOffer(description);document.getElementById('signalCode').value=encodeInvitation({...result,peer:answer.peer});document.getElementById('signalStatus').textContent='Send this answer to the browser that created the offer.';}else{await host.acceptAnswer(Number(answer.peer),description);document.getElementById('signalStatus').textContent='Answer accepted; establishing WebRTC.';}}
+  catch(e){document.getElementById('signalStatus').textContent=e.message;}
+ };
+ if(method!=='manual'){
+  if(!hosting&&(!document.getElementById('signalRoom').value||!document.getElementById('signalToken').value))throw new Error('Enter the host room and join token');
+  const room=document.getElementById('signalRoom').value||crypto.randomUUID();const token=document.getElementById('signalToken').value||randomToken();
+  document.getElementById('signalRoom').value=room;document.getElementById('signalToken').value=token;
+  const transport=await connectSignaling({method,url:document.getElementById('signalUrl').value,fingerprint:document.getElementById('netHash').value,
+   onMessage:m=>signalingSession?.receive(m),onClose:e=>{document.getElementById('signalStatus').textContent=e.message;}});
+  signalingSession=new (hosting?HostSignaling:GuestSignaling)(transport,host,e=>{document.getElementById('signalStatus').textContent=e.message;});
+  transport.send(hosting?{op:'host',room,hostToken:randomToken(),joinToken:token,mode,runtime:'wasm'}:{op:'join',room,token,runtime:'wasm'});
+  document.getElementById('signalCode').value=JSON.stringify({url:document.getElementById('signalUrl').value,fingerprint:document.getElementById('netHash').value,room,token,mode});
+  document.getElementById('signalStatus').textContent='Share these connection details with native clients. Signaling carries no gameplay traffic.';
+ }
+ return host;
+}
+window.addEventListener('pagehide',()=>{signalingSession?.close();network?.close();});
 const worker = new Worker('worker.js');
 const offscreen = canvas.transferControlToOffscreen();
 worker.postMessage({ type: 'init', canvas: offscreen }, [offscreen]);
@@ -156,22 +208,24 @@ worker.onmessage = (e) => {
   switch (m.type) {
     case 'network-open':
       if (!network || network.closed) { worker.postMessage({type:'network-disconnected',id:m.id}); break; }
+      if(network.host&&m.port!==hostingPort)break;
       if (networkSocket && networkSocket !== m.id) { setStatus('This browser session already has a multiplayer connection.'); break; }
       networkSocket = m.id;
-      for (const packet of pendingNetwork) deliverNetwork(packet);
+      for (const item of pendingNetwork) deliverNetwork(item.packet,item.source);
       pendingNetwork = []; pendingNetworkBytes = 0;
       break;
     case 'network-overflow':
       if (network?.mode === 'serial') { network.close(); worker.postMessage({type:'network-disconnected',id:m.id}); setStatus('Serial receive queue is full; connection closed.'); }
       break;
     case 'network-send':
+      if(network?.host){if((m.host>>>28)===15)network.sendTo(m.host&0x0fffffff,new Uint8Array(m.data));break;}
       if (network && !network.send(new Uint8Array(m.data)) && network.mode === 'serial') {
         worker.postMessage({type:'network-disconnected',id:m.id});
         setStatus('Serial connection send failed.');
       }
       break;
     case 'network-close':
-      if (networkSocket === m.id) { network?.close(); networkSocket = 0; }
+      if (networkSocket === m.id) { if(!network?.host)network?.close(); networkSocket = 0; }
       break;
     case 'ready':
       setStatus('Engine ready. Pick a folder to mount as C:, or start empty.');
@@ -403,13 +457,23 @@ async function collectDirHandle(handle, prefix, out, stats) {
   }
 }
 
-async function startDOSBox(files) {
+async function startDOSBox(files,options={}) {
   if (started) return;
   started = true; pickBtn.disabled = true; startEmptyBtn.disabled = true;
   try {
     let connection = null;
-    const mode = document.getElementById('netMode').value;
-    if (mode) {
+    const mode = options.connection?.mode || document.getElementById('netMode').value;
+    if(options.connection){
+      connection=options.connection;hostingPort=connection.role==='host'?connection.port:0;
+      const {BrowserGameHost}=await import('./browserhost.js');
+      network=new BrowserGameHost({mode,gameHost:connection.role==='host',iceServers:options.iceServers||[],
+        onPacket:(peer,data)=>deliverNetwork(data,connection.role==='host'?{host:(0xf0000000|peer)>>>0,port:connection.port}:undefined),
+        onPeer:(peer,alive)=>{worker.postMessage({type:'network-peer-state',peer,alive});if(connection.role==='join'&&!alive)worker.postMessage({type:'network-disconnected',id:networkSocket});options.onPeer?.(peer,alive);}});
+    }else if(mode && (document.getElementById('netRole').value==='host'||document.getElementById('netTransport').value==='direct')){
+      hostingPort=Number(document.getElementById('hostPort').value);
+      if(!Number.isInteger(hostingPort)||hostingPort<1||hostingPort>65535)throw new Error('Invalid hosting port');
+      const hosting=document.getElementById('netRole').value==='host';network=await startBrowserHost(mode,hostingPort,hosting);connection={mode,role:hosting?'host':'join',host:'127.0.0.1',port:hostingPort};
+    } else if (mode) {
       const url = new URL(document.getElementById('netUrl').value);
       const port = Number(url.port || 443);
       if (url.protocol !== 'https:' || !port || port > 65535 || !/^[a-z0-9.-]+$/i.test(url.hostname)) throw new Error('Enter https://host:port with an IPv4 address or hostname.');
@@ -422,9 +486,9 @@ async function startDOSBox(files) {
       connection = {mode,host:url.hostname,port};
     }
     confText.readOnly = true;
-    document.querySelectorAll('#netMode,#netTransport,#netUrl,#netHash').forEach(el=>el.disabled=true);
+    document.querySelectorAll('#netMode,#netRole,#netTransport,#netUrl,#netHash').forEach(el=>el.disabled=true);
     const transfers = files ? files.map(f => f.data) : [];
-    worker.postMessage({ type: 'start', conf: confText.value, mount: !!files, files, network:connection }, transfers);
+    worker.postMessage({type:'start',conf:options.conf??confText.value,mount:!!files,files,network:connection,commands:options.commands,env:{...(connection?.role==='join'?{NN_BROWSER_CLIENT:mode}:{}),...options.env}},transfers);
   } catch (error) {
     network?.close(); network = null; pendingNetwork = []; pendingNetworkBytes = 0; networkSocket = 0;
     started = false; pickBtn.disabled = false; startEmptyBtn.disabled = false;
@@ -432,6 +496,39 @@ async function startDOSBox(files) {
   }
 }
 
+// Embedders use the same runtime and WebRTC implementation as the standalone UI.
+// Calls never evaluate received code or execute host shell commands.
+window.dosboxNnRuntime={
+  start:async options=>{await startDOSBox(options.files??null,options);if(options.connection&&!network)throw new Error(statusEl.textContent);},
+  createOffer:()=>{if(!network?.createOffer)throw new Error('Direct WebRTC session is not running');return network.createOffer();},
+  acceptOffer:description=>{if(!network?.acceptOffer)throw new Error('Direct WebRTC session is not running');return network.acceptOffer(description);},
+  acceptAnswer:(peer,description)=>network.acceptAnswer(peer,description),
+  disconnect:peer=>network?.disconnect(peer),
+  close:()=>{signalingSession?.close();network?.close();worker.terminate();},
+};
+// Same-origin parent RPC used by NukemNet. Only this frame's parent may call it.
+const embedSession=new URL(location.href).searchParams.get('session');
+if(new URL(location.href).searchParams.get('embed')==='1'&&window.parent!==window&&/^[a-f0-9]{32}$/.test(embedSession||'')){
+ const style=document.createElement('style');style.textContent='header,details,.note,.controls,#controls,#sidebar,#topbar{display:none!important} body{margin:0} canvas{max-width:100vw;max-height:100vh}';document.head.append(style);
+ const reply=data=>window.parent.postMessage({protocol:'dosbox-nn-v1',session:embedSession,...data},location.origin);
+ const readyListener=event=>{if(event.data.type==='ready')reply({event:'ready'});if(event.data.type==='exited')reply({event:'exit'});if(event.data.type==='status'&&/^(Aborted:|Aborted\b|Start failed:)/.test(event.data.text||''))reply({event:'error',message:event.data.text});if(event.data.type==='critical')reply({event:'log',line:event.data.line});};
+ worker.addEventListener('message',readyListener);worker.addEventListener('error',event=>reply({event:'error',message:event.message||'Emulator worker failed'}));
+ window.addEventListener('message',async event=>{
+  const m=event.data;if(event.source!==window.parent||event.origin!==location.origin||m?.protocol!=='dosbox-nn-v1'||m.session!==embedSession||!Number.isSafeInteger(m.id))return;
+  try{
+   let value;switch(m.method){
+    case 'start': await window.dosboxNnRuntime.start(m.args[0]);break;
+    case 'createOffer':value=await window.dosboxNnRuntime.createOffer();break;
+    case 'acceptOffer':value=await window.dosboxNnRuntime.acceptOffer(m.args[0]);break;
+    case 'acceptAnswer':await window.dosboxNnRuntime.acceptAnswer(m.args[0],m.args[1]);break;
+    case 'disconnect':window.dosboxNnRuntime.disconnect(m.args[0]);break;
+    case 'export':value=await new Promise(resolve=>{exportResolve=resolve;worker.postMessage({type:'export'});});break;
+    case 'close':window.dosboxNnRuntime.close();break;
+    default:throw new Error('Unsupported runtime method');
+   }reply({id:m.id,value});
+  }catch(error){reply({id:m.id,error:String(error.message||error)});}
+ });
+}
 pickBtn.addEventListener('click', async () => {
   if (started) return;
   const stats = { files: 0, bytes: 0, skipped: 0 };

@@ -108,7 +108,7 @@ class WebSerialClient final : public NETClientSocket {
     UDPsocket socket = nullptr;
     std::deque<uint8_t> bytes;
     void Poll() {
-        isopen = BrowserNet_SocketOpen(socket);
+        isopen = BrowserNet_SocketOpen(socket) && BrowserNet_PeerAlive(socket,*BrowserNet_UDPPeer(socket,0));
         uint8_t data[65535]; UDPpacket packet = {}; packet.data = data; packet.maxlen = sizeof(data);
         while (BrowserNet_UDPRecv(socket,&packet) > 0) {
             if (bytes.size() + packet.len > 4u*1024u*1024u) { isopen = false; break; }
@@ -123,6 +123,9 @@ public:
         // Announce the socket even if the native game sends its handshake first.
         UDPpacket packet = {}; uint8_t dummy = 0; packet.data = &dummy;
         BrowserNet_UDPSend(socket,0,&packet);
+    }
+    WebSerialClient(UDPsocket accepted,const IPaddress& peer,const uint8_t *first,size_t size) {
+        socket=accepted;BrowserNet_UDPBind(socket,0,&peer);bytes.insert(bytes.end(),first,first+size);isopen=true;
     }
     ~WebSerialClient() override { BrowserNet_UDPClose(socket); }
     SocketState GetcharNonBlock(uint8_t &value) override {
@@ -141,6 +144,24 @@ public:
         size = n; return isopen;
     }
     bool GetRemoteAddressString(char *buffer) override { std::strcpy(buffer,"browser-peer"); return isopen; }
+};
+// A browser host receives a reliable WebRTC data channel. ENet is unnecessary
+// on this path: the updated native peer adapts its UART to the same channel.
+class WebSerialServer final : public NETServerSocket {
+    UDPsocket socket=nullptr;
+    bool handed_off=false;
+public:
+    explicit WebSerialServer(uint16_t port) {socket=BrowserNet_UDPOpen(port);isopen=socket!=nullptr;}
+    ~WebSerialServer() override {if(socket&&!handed_off)BrowserNet_UDPClose(socket);}
+    NETClientSocket *Accept() override {
+        if(!socket||handed_off)return nullptr;
+        uint8_t bytes[65535];UDPpacket packet={};packet.data=bytes;packet.maxlen=sizeof(bytes);
+        while(BrowserNet_UDPRecv(socket,&packet)>0){
+            if(!BrowserNet_PeerAlive(socket,packet.address))continue;
+            handed_off=true;return new WebSerialClient(socket,packet.address,bytes,packet.len);
+        }
+        return nullptr;
+    }
 };
 #endif
 
@@ -215,12 +236,50 @@ public:
 }
 #endif
 
+#ifndef EMSCRIPTEN
+class NativeRtcSerialClient final : public NETClientSocket {
+    UDPsocket socket=nullptr;
+    IPaddress peer={};
+    std::deque<uint8_t> bytes;
+    void Poll(){
+        if(!socket)return;
+        uint8_t data[65535];UDPpacket packet={};packet.data=data;packet.maxlen=sizeof(data);
+        while(BrowserNet_UDPRecv(socket,&packet)>0){
+            if(bytes.size()+packet.len>4u*1024u*1024u){isopen=false;return;}
+            bytes.insert(bytes.end(),data,data+packet.len);
+        }
+        isopen=BrowserNet_PeerAlive(socket,peer);
+    }
+public:
+    explicit NativeRtcSerialClient(uint16_t port){
+        if(SDLNet_Init()!=0)return;
+        socket=SDLNet_UDP_Open(0);
+        if(!socket||!BrowserNet_Attach(socket,0,BrowserNetMode::Serial))return;
+        SDLNet_ResolveHost(&peer,"127.0.0.1",port);SDLNet_UDP_Bind(socket,0,&peer);isopen=true;
+    }
+    ~NativeRtcSerialClient() override {if(socket)BrowserNet_UDPClose(socket);}
+    SocketState GetcharNonBlock(uint8_t &value) override {Poll();if(bytes.empty())return isopen?SocketState::Empty:SocketState::Closed;value=bytes.front();bytes.pop_front();return SocketState::Good;}
+    bool Putchar(uint8_t value) override {return SendArray(&value,1);}
+    bool SendArray(const uint8_t *data,size_t size) override {
+        Poll();if(!isopen||size>65507)return false;
+        UDPpacket packet={};packet.address=peer;packet.data=const_cast<uint8_t *>(data);packet.len=int(size);
+        return BrowserNet_UDPSend(socket,-1,&packet)==1;
+    }
+    bool ReceiveArray(uint8_t *data,size_t &size) override {Poll();size=std::min(size,bytes.size());for(size_t i=0;i<size;i++){data[i]=bytes.front();bytes.pop_front();}return isopen;}
+    bool GetRemoteAddressString(char *buffer) override {std::strcpy(buffer,"browser-host");return isopen;}
+};
+#endif
+
 NETClientSocket *NETClientSocket::NETClientFactory(SocketTypesE socketType,
                                                    const char *destination,
                                                    uint16_t port)
 {
 #ifdef EMSCRIPTEN
     if (socketType == SOCKET_TYPE_TCP || socketType == SOCKET_TYPE_ENET) return new WebSerialClient(destination,port);
+#endif
+#ifndef EMSCRIPTEN
+    const char *browser_mode=std::getenv("NN_BROWSER_CLIENT");
+    if(browser_mode && std::strcmp(browser_mode,"serial")==0 && (socketType==SOCKET_TYPE_TCP||socketType==SOCKET_TYPE_ENET))return new NativeRtcSerialClient(port);
 #endif
 	switch (socketType) {
 	case SOCKET_TYPE_TCP: return new TCPClientSocket(destination, port);
@@ -284,6 +343,9 @@ NETServerSocket *NETServerSocket::NETServerFactory(SocketTypesE socketType,
                                                    uint16_t port,
                                                    const char *bindTarget)
 {
+#ifdef EMSCRIPTEN
+    if(socketType==SOCKET_TYPE_TCP||socketType==SOCKET_TYPE_ENET)return new WebSerialServer(port);
+#endif
 	switch (socketType) {
 	case SOCKET_TYPE_TCP: return new TCPServerSocket(port);
 

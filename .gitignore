@@ -157,3 +157,8 @@ build-wasm/
 /src/libdosbox_nn_browsernet.so
 /src/libdosbox_nn_browsernet.dylib
 /src/dosbox_nn_browsernet.dll
+
+/src/dosbox-nn-signaling
+/src/dosbox-nn-signaling.exe
+!src/browsernet/src/bin/
+!src/browsernet/src/bin/*.rs

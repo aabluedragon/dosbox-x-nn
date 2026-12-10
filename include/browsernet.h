@@ -17,6 +17,11 @@ class BrowserNet {
 public:
     static std::shared_ptr<BrowserNet> Create(uint16_t port, BrowserNetMode mode);
     ~BrowserNet();
+    static std::shared_ptr<BrowserNet> Adopt(void *engine,uint16_t port,BrowserNetMode mode) {
+        return std::shared_ptr<BrowserNet>(new BrowserNet(engine,port,mode));
+    }
+    bool StartSignaling(const std::string &config);
+    int AnswerOffer(uint32_t host,uint16_t port,const std::string &offer,uint8_t *out,size_t capacity);
     bool Feed(const IPaddress &source, const void *data, size_t size);
     int NetworkReceive(IPaddress &destination, void *data, size_t capacity);
     int Receive(uint32_t &peer, void *data, size_t capacity);
@@ -44,6 +49,7 @@ std::string BrowserNet_Status(const std::string &hostname);
 bool BrowserNet_IsVirtual(const IPaddress &address);
 bool BrowserNet_PeerAlive(UDPsocket socket, const IPaddress &address);
 #ifdef EMSCRIPTEN
+int BrowserNet_ResolveHost(IPaddress *address,const char *host,uint16_t port);
 UDPsocket BrowserNet_UDPOpen(uint16_t port);
 int BrowserNet_UDPBind(UDPsocket socket, int channel, const IPaddress *address);
 IPaddress *BrowserNet_UDPPeer(UDPsocket socket, int channel);
@@ -52,6 +58,7 @@ void BrowserNet_FreeSet(SDLNet_SocketSet set);
 int BrowserNet_AddSocket(SDLNet_SocketSet set, UDPsocket socket);
 int BrowserNet_CheckSockets(SDLNet_SocketSet set, uint32_t timeout);
 bool BrowserNet_SocketOpen(UDPsocket socket);
+#define SDLNet_ResolveHost BrowserNet_ResolveHost
 #define SDLNet_UDP_Open BrowserNet_UDPOpen
 #define SDLNet_UDP_Bind BrowserNet_UDPBind
 #define SDLNet_UDP_GetPeerAddress BrowserNet_UDPPeer

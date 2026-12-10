@@ -27,6 +27,15 @@ pub extern "C" fn nnweb_last_error() -> *const c_char {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nnweb_create(port: u16, mode: u32, origins: *const c_char) -> *mut Engine {
+    unsafe { create(port, mode, origins, false) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nnweb_create_client(port: u16, mode: u32) -> *mut Engine {
+    unsafe { create(port, mode, ptr::null(), true) }
+}
+
+unsafe fn create(port: u16, mode: u32, origins: *const c_char, client: bool) -> *mut Engine {
     let mode = match mode {
         0 => Mode::Ipx,
         1 => Mode::Streamnet,
@@ -63,11 +72,13 @@ pub unsafe extern "C" fn nnweb_create(port: u16, mode: u32, origins: *const c_ch
         }
     };
     let _guard = runtime.enter();
-    match Engine::new(
-        SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)),
-        mode,
-        origins,
-    ) {
+    let address = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
+    let result = if client {
+        Engine::new_client(address, mode)
+    } else {
+        Engine::new(address, mode, origins)
+    };
+    match result {
         Ok(engine) => Box::into_raw(Box::new(engine)),
         Err(e) => {
             error(&e);
@@ -223,4 +234,86 @@ pub unsafe extern "C" fn nnweb_peer_address(
         *port = p;
     }
     1
+}
+
+/// Apply one complete browser offer and return its answer. The engine is still
+/// driven exclusively by the caller's existing UDP socket.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nnweb_rtc_offer(
+    engine: *const Engine,
+    host: u32,
+    port: u16,
+    offer: *const u8,
+    size: usize,
+    out: *mut u8,
+    capacity: usize,
+) -> i32 {
+    if engine.is_null() || offer.is_null() || out.is_null() || size > 65536 {
+        return -1;
+    }
+    let input = unsafe { std::slice::from_raw_parts(offer, size) };
+    let result = (|| -> Result<Vec<u8>, String> {
+        let value: serde_json::Value = serde_json::from_slice(input).map_err(|e| e.to_string())?;
+        if let Some(mode) = value.get("mode").and_then(|v| v.as_str()) {
+            let expected = unsafe { &*engine }.mode();
+            if mode != expected.path().trim_start_matches('/')
+                && !(mode == "inputnet" && expected == Mode::Streamnet)
+            {
+                return Err("invitation is for a different netplay mode".into());
+            }
+        }
+        let description = value.get("description").unwrap_or(&value);
+        if description.get("type").and_then(|v| v.as_str()) != Some("offer") {
+            return Err("a WebRTC offer is required".into());
+        }
+        let sdp = description
+            .get("sdp")
+            .and_then(|v| v.as_str())
+            .ok_or("missing SDP")?;
+        let answer = unsafe { &*engine }
+            .answer_offer(SocketAddr::from((Ipv4Addr::from(host), port)), sdp)?;
+        let answer: serde_json::Value =
+            serde_json::from_slice(&answer).map_err(|e| e.to_string())?;
+        serde_json::to_vec(&serde_json::json!({"peer":value.get("peer"),"mode":value.get("mode"),"description":answer,"port":port})).map_err(|e|e.to_string())
+    })();
+    match result {
+        Ok(data) if data.len() <= capacity => {
+            unsafe {
+                ptr::copy_nonoverlapping(data.as_ptr(), out, data.len());
+            }
+            data.len() as i32
+        }
+        Ok(_) => {
+            error("answer buffer is too small");
+            -1
+        }
+        Err(e) => {
+            error(&e);
+            -1
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nnweb_signal_start(
+    engine: *const Engine,
+    data: *const u8,
+    size: usize,
+) -> i32 {
+    if engine.is_null() || data.is_null() || size > 65536 {
+        return -1;
+    }
+    let config = match serde_json::from_slice(unsafe { std::slice::from_raw_parts(data, size) }) {
+        Ok(v) => v,
+        Err(_) => {
+            error("invalid signaling configuration");
+            return -1;
+        }
+    };
+    let Some(Ok(runtime)) = RUNTIME.get() else {
+        return -1;
+    };
+    let _guard = runtime.enter();
+    unsafe { &*engine }.start_signaling(config);
+    0
 }

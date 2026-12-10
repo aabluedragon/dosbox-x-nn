@@ -1,0 +1,128 @@
+# Browser / native netplay
+
+DOSBox-X-NN supports direct WebRTC data channels in either host direction for
+IPXNET, serial nullmodem, StreamNet remote play, InputNet and single-machine
+RollbackNet. Native/native UDP clients can still join the same native host.
+A browser game host accepts WebRTC peers; browsers cannot listen for raw UDP
+or incoming WebTransport sessions. A native guest uses its original game UDP
+socket for ICE, DTLS, SCTP and optional QUIC signaling. No additional emulator
+listening port is opened.
+
+Build the native executable normally, then run `./build-browsernet.sh`. Keep
+`libdosbox_nn_browsernet.so` (or its platform equivalent) beside the executable.
+The script also builds `dosbox-nn-signaling`. Build WASM with `./build-wasm.sh`
+and serve `web/` over HTTPS (HTTP is sufficient on localhost).
+
+## Automatic setup in NukemNet
+
+In the NukemNet checkout, run:
+
+```
+cd app
+node scripts/import-dosbox-wasm.mjs /path/to/dosbox-x-nn/web
+```
+
+This copies the matching worker, WASM, transport modules and GPL license into
+`res/libs/dosbox-x-nn/`. NukemNet starts this runtime for browser DOS games,
+keeps desktop clients native, and exchanges offers and answers through its
+existing private IRC messages. Only current room participants can negotiate;
+guests accept setup only from the room owner. Room, mode and per-launch session
+IDs bind each exchange. Game data flows directly between the peers, outside IRC.
+The existing NukemNet website/IRC listener provides automatic signaling; no new
+website or native emulator listener is required. Browser hosts use WebCrypto
+for the same room authentication tokens as native hosts.
+
+## Three setup methods
+
+**Existing site:** NukemNet provides the automatic integration above. Other
+embedders can use the same-origin `dosbox-nn-v1` iframe RPC or
+`window.dosboxNnRuntime`. Available methods are `start`, `createOffer`,
+`acceptOffer`, `acceptAnswer`, `disconnect`, `export` and `close` (export is RPC).
+The standalone page also has a WebSocket signaling adapter for sites implementing
+the JSON registration/offer/answer protocol in `web/signaling.js`. Authentication
+capabilities travel in the encrypted stream, never in the URL.
+
+**UDP only:** Every native game listener also serves WebTransport `/signal`,
+native QUIC signaling and standard STUN on its existing UDP port. `WEBNET`
+prints the certificate fingerprint. A separate setup helper, when no native
+listener is available, can instead own one UDP port:
+
+```
+NN_BROWSER_ORIGINS=https://your-game-site.example dosbox-nn-signaling serve 0.0.0.0:2130
+```
+
+It prints the UDP address and SHA-256 certificate fingerprint. Choose the
+UDP-only helper in the browser page and enter `https://helper:2130`, the pin,
+room and join token. The helper also supplies STUN on **that same port**; it
+never forwards game payloads. Do not bind a separate helper on an already
+occupied emulator port: use the emulator's `/signal` endpoint directly.
+
+For a native guest, save the browser's connection-details JSON in `signal.json`
+and start the normal IPXNET/StreamNet/RollbackNet/serial client with:
+
+```
+NN_BROWSER_CLIENT=serial NN_BROWSER_SIGNAL_FILE=/absolute/signal.json dosbox-x ...
+```
+
+`NN_BROWSER_CLIENT` accepts `ipx`, `serial`, `streamnet`, `inputnet` or `rollback`.
+The normal game's destination can be a local alias (`127.0.0.1:2130`); the RTC
+adapter supplies the actual remote endpoint. A native game host can register
+with a helper using `NN_BROWSER_HOST=1`, the same signal-file variable and JSON
+fields `role:"host"`, `runtime:"native"`, `mode`, `room`, `hostToken`, `joinToken`,
+`url` and `fingerprint`. Host and join capabilities must be distinct 64-digit
+random hexadecimal values. A guest config uses `token`, not `hostToken`.
+
+**Manual codes:** Start the browser host, click Create player invitation, then:
+
+```
+dosbox-nn-signaling offer '<NNRTC1 invitation code>' /tmp/offer.json
+NN_BROWSER_CLIENT=serial NN_BROWSER_OFFER_FILE=/tmp/offer.json \
+ NN_BROWSER_ANSWER_FILE=/tmp/answer.json dosbox-x ...
+dosbox-nn-signaling answer /tmp/answer.json
+```
+
+Paste the answer code into the browser's Apply offer / answer box. Raw JSON
+files are accepted too. For a native host, use `NN_BROWSER_HOST=1` instead of
+`NN_BROWSER_CLIENT`; the browser guest creates the offer. Browser/browser
+sessions can exchange offers and answers in the same box. Complete ICE setup
+within three minutes. Set `NN_BROWSER_ADDRESS` when a manually advertised native
+candidate must use a particular IPv4 address. Across NAT, supply the optional
+STUN URL so the browser gathers a reachable candidate. Direct connectivity is
+subject to the peers' NAT/firewall rules; there is no automatic TURN relay.
+
+## Runtime scope and verification
+
+NukemNet's browser runtime currently hosts one DOS VM. The base netplay modes
+above are supported; desktop multi-copy IPX/NullModem-over-StreamNet and
+RollbackNet clusters still require desktop orchestration. Win95's existing
+js-dos runtime remains separate. These are not silently converted to IPX.
+Network snapshots use the portable protocol; both sides need this build.
+InputNet uses `mode=lockstep`; both deterministic modes force the normal CPU
+interpreter so native and WASM execute the same instructions. InputNet also
+loads the complete CPU snapshot footer and compares guest register values,
+rather than host-sized register structures. Its autorun waits for the expected
+players and types the game batch through synchronized input frames.
+Native x87 and WASM floating point can differ, so FP-heavy games still need
+game-specific validation.
+
+Checks cover native UDP coexistence; real QUIC/WebTransport and full ICE/DTLS/
+SCTP for the four wire modes; browser/native setup in both directions; STUN and
+signaling on the game port; invitation bounds and authentication; all 256 UART
+bytes through a real native RTC client; the WASM serial host and distinct IPX
+peer addresses; and NukemNet's iframe launch and file export. Reverse-host
+RollbackNet testing ran a WASM server and native guest with over 11,000 checksum
+checks and zero desyncs.
+
+The managed Chrome used for validation has `WebRtcIPHandling` set to
+`disable_non_proxied_udp`. Its WebRTC UDP policy was left intact. Browser game
+server tests used a loopback-only WebTransport fixture; actual direct WebRTC
+was tested separately with real native ICE/DTLS/SCTP peers. An unrestricted
+browser-to-native Internet session is therefore not claimed as tested here.
+
+```
+cargo test --locked --manifest-path src/browsernet/Cargo.toml
+node --test tests/browserhost_tests.mjs
+CARGO_TARGET_DIR=build-browsernet cargo build --manifest-path src/browsernet/Cargo.toml --example rtc_peer
+python3 tests/browsernet_client_tests.py
+python3 tests/inputnet_start_tests.py
+```

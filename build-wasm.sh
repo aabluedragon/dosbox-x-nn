@@ -29,7 +29,7 @@ if [ ! -d build-wasm/tree ]; then
     mkdir -p build-wasm
     git worktree add --force --detach build-wasm/tree HEAD
 else
-    git -C build-wasm/tree checkout --detach -f HEAD
+    git -C build-wasm/tree checkout --detach -f "$(git rev-parse HEAD)"
 fi
 # Overlay the working source without sharing native build products.
 python3 - "$repo" <<'PYCODE'

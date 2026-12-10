@@ -64,12 +64,12 @@ function transportOptions(hash) {
   return options;
 }
 
-function record(data) {
+export function record(data) {
   const out = new Uint8Array(4 + data.length);
   new DataView(out.buffer).setUint32(0, data.length); out.set(data, 4); return out;
 }
 
-class RecordReader {
+export class RecordReader {
   constructor(reader) { this.reader = reader; this.buffer = new Uint8Array(); }
   async next() {
     while (true) {
@@ -96,7 +96,7 @@ class RecordReader {
  * The caller owns onPacket/onClose and must close the transport on teardown. */
 export async function connectBrowserNet({url, certificateHash='', transport='webtransport', mode='ipx', onPacket=()=>{}, onClose=()=>{}}) {
   if (!globalThis.WebTransport) throw new Error('This browser needs WebTransport support to connect on the existing UDP port');
-  if (!['ipx','streamnet','rollback','serial'].includes(mode)) throw new Error('Unknown multiplayer protocol');
+  if (!['ipx','inputnet','streamnet','rollback','serial'].includes(mode)) throw new Error('Unknown multiplayer protocol');
   const endpoint = new URL(url);
   if (endpoint.protocol !== 'https:') throw new Error('The game endpoint must use https:// (HTTP/3 on the UDP game port)');
   const serial = mode === 'serial', options = transportOptions(certificateHash);
@@ -169,7 +169,7 @@ export async function connectBrowserNet({url, certificateHash='', transport='web
     return api;
   }
   if (transport !== 'webtransport') throw new Error('Unknown browser transport');
-  endpoint.pathname = '/' + mode;
+  endpoint.pathname = '/' + (mode==='inputnet'?'streamnet':mode);
   const session = new WebTransport(endpoint.href, options);
   closeWire = () => session.close();
   try { await session.ready; } catch (error) { session.close(); throw error; }

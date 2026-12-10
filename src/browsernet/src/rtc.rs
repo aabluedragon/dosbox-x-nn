@@ -66,6 +66,15 @@ impl Hub {
     }
 
     pub fn offer(&self, address: SocketAddr, sdp: &str) -> Result<Vec<u8>, String> {
+        self.offer_with_role(address, sdp, true)
+    }
+
+    pub fn offer_with_role(
+        &self,
+        address: SocketAddr,
+        sdp: &str,
+        ice_lite: bool,
+    ) -> Result<Vec<u8>, String> {
         if sdp.len() > 65536
             || !sdp.lines().any(|l| l.starts_with("m=application "))
             || sdp
@@ -82,7 +91,7 @@ impl Hub {
         let now = Instant::now();
         let mut rtc = Rtc::builder()
             .set_crypto_provider(self.crypto.clone())
-            .set_ice_lite(true)
+            .set_ice_lite(ice_lite)
             .build(now);
         rtc.add_local_candidate(Candidate::host(address, "udp").map_err(|e| e.to_string())?);
         let answer = rtc
@@ -150,7 +159,7 @@ impl Hub {
         let mut peers = self.peers.lock().unwrap();
         for (&id, peer) in peers.iter_mut() {
             if peer.channel.is_none()
-                && now.saturating_duration_since(peer.created) > Duration::from_secs(15)
+                && now.saturating_duration_since(peer.created) > Duration::from_secs(180)
             {
                 peer.rtc.disconnect();
                 continue;

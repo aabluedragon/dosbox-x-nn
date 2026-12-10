@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
-use wtransport::{Identity, ServerConfig, VarInt};
+use wtransport::{Identity, VarInt};
 
 const MAX_PEERS: usize = 64;
 const MAX_PACKETS: usize = 2048;
@@ -74,6 +74,8 @@ struct Shared {
     incoming: Mutex<Packets>,
     next_id: Arc<AtomicU32>,
     rtc: Arc<crate::rtc::Hub>,
+    signal_hub: Arc<Mutex<crate::signaling::Hub>>,
+    signal_limit: Arc<tokio::sync::Semaphore>,
     closed: AtomicBool,
 }
 
@@ -100,20 +102,53 @@ pub struct Engine {
     endpoint: quinn::Endpoint,
     shared: Arc<Shared>,
     receive_turn: AtomicBool,
+    signaling: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl Engine {
     /// Call inside a Tokio runtime. `address` describes the existing listener;
     /// this constructor does not bind it or any other network socket.
     pub fn new(address: SocketAddr, mode: Mode, origins: Vec<String>) -> Result<Self, String> {
+        Self::construct(address, mode, origins, true)
+    }
+
+    /// Native game client: WebRTC can receive on the existing UDP socket,
+    /// without exposing any WebTransport application listener.
+    pub fn new_client(address: SocketAddr, mode: Mode) -> Result<Self, String> {
+        Self::construct(address, mode, vec![], false)
+    }
+
+    pub fn start_signaling(&self, config: serde_json::Value) {
+        let endpoint = self.endpoint.clone();
+        let rtc = self.shared.rtc.clone();
+        let task = tokio::spawn(async move {
+            if let Err(error) = crate::signaling::native_client(endpoint, rtc, config).await {
+                eprintln!("WEBNET: signaling failed: {error}");
+            }
+        });
+        if let Some(old) = self.signaling.lock().unwrap().replace(task) {
+            old.abort();
+        }
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.shared.mode
+    }
+
+    pub fn answer_offer(&self, address: SocketAddr, sdp: &str) -> Result<Vec<u8>, String> {
+        self.shared.rtc.offer_with_role(address, sdp, false)
+    }
+
+    fn construct(
+        address: SocketAddr,
+        mode: Mode,
+        origins: Vec<String>,
+        listen: bool,
+    ) -> Result<Self, String> {
         let identity =
             Identity::self_signed(["localhost", "dosbox.local"]).map_err(|e| e.to_string())?;
         let certificate_hash = *identity.certificate_chain().as_slice()[0].hash().as_ref();
-        let mut config = ServerConfig::builder()
-            .with_bind_default(address.port())
-            .with_identity(identity)
-            .keep_alive_interval(Some(Duration::from_secs(3)))
-            .build();
+        let mut config = crate::signaling::server_config(identity, address.port())?;
         config.quic_endpoint_config_mut().cid_generator(|| {
             Box::new(ConnectionIds(RandomConnectionIdGenerator::new(
                 demux::CID_LENGTH,
@@ -122,7 +157,7 @@ impl Engine {
         let socket = Arc::new(SamePortSocket::new(address));
         let endpoint = quinn::Endpoint::new_with_abstract_socket(
             config.quic_endpoint_config().clone(),
-            Some(config.quic_config().clone()),
+            listen.then(|| config.quic_config().clone()),
             socket.clone(),
             Arc::new(quinn::TokioRuntime),
         )
@@ -136,6 +171,8 @@ impl Engine {
             incoming: Mutex::default(),
             next_id,
             rtc,
+            signal_hub: Arc::new(Mutex::new(crate::signaling::Hub::default())),
+            signal_limit: Arc::new(tokio::sync::Semaphore::new(128)),
             closed: AtomicBool::new(false),
         });
         let acceptor = endpoint.clone();
@@ -170,10 +207,15 @@ impl Engine {
             endpoint,
             shared,
             receive_turn: AtomicBool::new(false),
+            signaling: Mutex::new(None),
         })
     }
 
     pub fn feed(&self, source: SocketAddr, packet: &[u8]) -> bool {
+        if let Some(reply) = crate::signaling::stun(packet, source) {
+            self.socket.send_wire(source, &reply);
+            return true;
+        }
         match demux::classify(packet) {
             demux::DatagramType::Native => return false,
             demux::DatagramType::WebRtc => {
@@ -256,6 +298,9 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        if let Some(task) = self.signaling.lock().unwrap().take() {
+            task.abort();
+        }
         self.shared.closed.store(true, Ordering::Release);
         self.shared.rtc.close();
         self.endpoint
@@ -265,11 +310,43 @@ impl Drop for Engine {
 }
 
 async fn establish(state: Arc<Shared>, incoming: quinn::Incoming) -> Result<(), ()> {
-    let request = wtransport::endpoint::IncomingSessionFuture::with_quic_incoming(incoming)
+    let mut connecting = incoming.accept().map_err(|_| ())?;
+    let native = {
+        let data = connecting.handshake_data().await.map_err(|_| ())?;
+        data.downcast_ref::<quinn::crypto::rustls::HandshakeData>()
+            .and_then(|d| d.protocol.as_deref())
+            == Some(crate::signaling::ALPN)
+    };
+    if native {
+        let c = connecting.await.map_err(|_| ())?;
+        let permit = state
+            .signal_limit
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ())?;
+        tokio::spawn(async move {
+            let _permit = permit;
+            if let Ok(Ok((send, recv))) =
+                tokio::time::timeout(Duration::from_secs(10), c.accept_bi()).await
+            {
+                let _ = crate::signaling::session(
+                    state.signal_hub.clone(),
+                    recv,
+                    send,
+                    c.remote_address(),
+                )
+                .await;
+            }
+            c.close(0u32.into(), b"signaling ended");
+        });
+        return Ok(());
+    }
+    let request = wtransport::endpoint::IncomingSessionFuture::with_quic_connecting(connecting)
         .await
         .map_err(|_| ())?;
+    let signal_setup = request.path() == "/signal";
     let rtc_setup = request.path() == "/rtc";
-    if request.path() != state.mode.path() && !rtc_setup {
+    if request.path() != state.mode.path() && !rtc_setup && !signal_setup {
         request.not_found().await;
         return Ok(());
     }
@@ -283,6 +360,29 @@ async fn establish(state: Arc<Shared>, incoming: quinn::Incoming) -> Result<(), 
     }
     let authority = request.authority().to_string();
     let connection = request.accept().await.map_err(|_| ())?;
+    if signal_setup {
+        let permit = state
+            .signal_limit
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ())?;
+        tokio::spawn(async move {
+            let _permit = permit;
+            if let Ok(Ok((send, recv))) =
+                tokio::time::timeout(Duration::from_secs(10), connection.accept_bi()).await
+            {
+                let _ = crate::signaling::session(
+                    state.signal_hub.clone(),
+                    recv,
+                    send,
+                    connection.remote_address(),
+                )
+                .await;
+            }
+            connection.close(0u32.into(), b"signaling ended");
+        });
+        return Ok(());
+    }
     if rtc_setup {
         let result = rtc_setup_stream(&state, &authority, &connection).await;
         if result.is_err() {
@@ -713,5 +813,190 @@ mod tests {
             connection.close(VarInt::from_u32(0), b"done");
             pump.abort();
         }
+    }
+    #[tokio::test]
+    async fn native_client_full_ice_all_modes_use_the_original_udp_socket() {
+        use str0m::net::{Protocol, Receive};
+        use str0m::{Candidate, Event, Input, Output, Rtc};
+        for mode in [Mode::Ipx, Mode::Streamnet, Mode::Rollback, Mode::Serial] {
+            let listener = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            let address = listener.local_addr().unwrap();
+            let engine = Arc::new(Engine::new_client(address, mode).unwrap());
+            let shared = engine.clone();
+            let pump = tokio::spawn(async move {
+                let mut data = vec![0; 65535];
+                loop {
+                    tokio::select! {p=listener.recv_from(&mut data)=>{let(n,from)=p.unwrap();assert!(shared.feed(from,&data[..n]));},_=tokio::time::sleep(Duration::from_millis(1))=>{}}
+                    while let Some(p) = shared.socket.take_outgoing() {
+                        listener.send_to(&p.data, p.address).await.unwrap();
+                    }
+                }
+            });
+            let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let local = udp.local_addr().unwrap();
+            let now = Instant::now();
+            let mut rtc = Rtc::builder()
+                .set_crypto_provider(Arc::new(str0m::crypto::from_feature_flags()))
+                .build(now);
+            rtc.add_local_candidate(Candidate::host(local, "udp").unwrap());
+            let mut change = rtc.sdp_api();
+            let channel = change.add_channel_with_config(str0m::channel::ChannelConfig {
+                label: if mode == Mode::Serial {
+                    "dosbox-serial".into()
+                } else {
+                    "dosbox-udp".into()
+                },
+                ordered: mode == Mode::Serial,
+                reliability: if mode == Mode::Serial {
+                    str0m::channel::Reliability::Reliable
+                } else {
+                    str0m::channel::Reliability::MaxRetransmits { retransmits: 0 }
+                },
+                ..Default::default()
+            });
+            let (offer, pending) = change.apply().unwrap();
+            let offer = serde_json::to_value(&offer).unwrap();
+            let answer = engine
+                .answer_offer(address, offer["sdp"].as_str().unwrap())
+                .unwrap();
+            rtc.sdp_api()
+                .accept_answer(pending, serde_json::from_slice(&answer).unwrap())
+                .unwrap();
+            let payload = vec![0xff; 1500];
+            let mut buffer = vec![0; 65535];
+            let mut sent = false;
+            let mut fragments = framing::Reassembler::default();
+            let result = tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    rtc.handle_input(Input::Timeout(Instant::now())).unwrap();
+                    loop {
+                        match rtc.poll_output().unwrap() {
+                            Output::Timeout(_) => break,
+                            Output::Transmit(packet) => {
+                                udp.send_to(&packet.contents, packet.destination)
+                                    .await
+                                    .unwrap();
+                            }
+                            Output::Event(Event::ChannelOpen(_, _)) if !sent => {
+                                sent = true;
+                                let packets = if mode == Mode::Serial {
+                                    vec![payload.clone()]
+                                } else {
+                                    framing::encode(1, &payload).unwrap()
+                                };
+                                for data in packets {
+                                    assert!(
+                                        rtc.channel(channel).unwrap().write(true, &data).unwrap()
+                                    );
+                                }
+                            }
+                            Output::Event(Event::ChannelData(packet)) => {
+                                if mode == Mode::Serial {
+                                    return packet.data;
+                                }
+                                if let Some(data) = fragments.receive(Instant::now(), &packet.data)
+                                {
+                                    return data;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    while let Ok((size, source)) = udp.try_recv_from(&mut buffer) {
+                        let contents = buffer[..size].try_into().unwrap();
+                        rtc.handle_input(Input::Receive(
+                            Instant::now(),
+                            Receive {
+                                proto: Protocol::Udp,
+                                source,
+                                destination: local,
+                                contents,
+                            },
+                        ))
+                        .unwrap();
+                    }
+                    while let Some(packet) = engine.receive() {
+                        assert!(engine.send(packet.peer, &packet.data));
+                    }
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("ICE/DTLS/SCTP did not complete on the shared port");
+            assert_eq!(result, payload);
+            pump.abort();
+        }
+    }
+    #[tokio::test]
+    async fn emulator_signaling_and_stun_share_the_game_port_with_native_clients() {
+        use crate::signaling::{read, write};
+        let (engine, web, game, pump) = pair(Mode::Ipx).await;
+        let address = game.remote_address();
+        let control = web
+            .connect(format!("https://{address}/signal"))
+            .await
+            .unwrap();
+        let (mut send, mut receive) = control.open_bi().await.unwrap().await.unwrap();
+        write(&mut send,&serde_json::json!({"op":"host","runtime":"wasm","mode":"ipx","room":"room","hostToken":"a".repeat(64),"joinToken":"b".repeat(64)})).await.unwrap();
+        assert_eq!(read(&mut receive).await.unwrap()["op"], "ready");
+        let udp = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let local = udp.local_addr().unwrap();
+        let guest = Arc::new(Engine::new_client(local, Mode::Ipx).unwrap());
+        let shared = guest.clone();
+        let guest_pump = tokio::spawn(async move {
+            let mut b = vec![0; 65535];
+            loop {
+                tokio::select! {p=udp.recv_from(&mut b)=>{let(n,from)=p.unwrap();assert!(shared.feed(from,&b[..n]));},_=tokio::time::sleep(Duration::from_millis(1))=>{}}
+                while let Some(p) = shared.socket.take_outgoing() {
+                    udp.send_to(&p.data, p.address).await.unwrap();
+                }
+            }
+        });
+        guest.start_signaling(serde_json::json!({"url":format!("https://{address}"),"fingerprint":engine.certificate_hash.iter().map(|b|format!("{b:02x}")).collect::<String>(),"room":"room","token":"b".repeat(64)}));
+        let joined = tokio::time::timeout(Duration::from_secs(8), read(&mut receive))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            joined["nativeAddress"],
+            local.to_string(),
+            "native signaling opened an extra UDP socket"
+        );
+        let mut rtc = str0m::Rtc::builder()
+            .set_crypto_provider(Arc::new(str0m::crypto::from_feature_flags()))
+            .build(Instant::now());
+        rtc.add_local_candidate(
+            str0m::Candidate::host("127.0.0.1:12345".parse().unwrap(), "udp").unwrap(),
+        );
+        let mut changes = rtc.sdp_api();
+        changes.add_channel("dosbox-udp".into());
+        let (offer, _) = changes.apply().unwrap();
+        write(
+            &mut send,
+            &serde_json::json!({"op":"offer","peer":joined["peer"],"description":offer}),
+        )
+        .await
+        .unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(8), read(&mut receive))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(answer["description"]["type"], "answer");
+        let discovery = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut request = vec![0; 20];
+        request[1] = 1;
+        request[4..8].copy_from_slice(&0x2112a442u32.to_be_bytes());
+        discovery.send_to(&request, address).await.unwrap();
+        let mut reply = [0; 64];
+        let (n, _) = tokio::time::timeout(Duration::from_secs(2), discovery.recv_from(&mut reply))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(n, 32);
+        assert!(!engine.feed(local, b"NNRPlegacy game data"));
+        control.close(VarInt::from_u32(0), b"done");
+        game.close(VarInt::from_u32(0), b"done");
+        guest_pump.abort();
+        pump.abort();
     }
 }

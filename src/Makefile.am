@@ -110,7 +110,7 @@ if !EMSCRIPTEN
 # Build the companion explicitly with build-browsernet.sh. Install it alongside
 # the executable only when present, preserving builds on platforms without Rust.
 install-exec-hook:
-	@for library in libdosbox_nn_browsernet.so libdosbox_nn_browsernet.dylib dosbox_nn_browsernet.dll; do \
+	@for library in libdosbox_nn_browsernet.so libdosbox_nn_browsernet.dylib dosbox_nn_browsernet.dll dosbox-nn-signaling dosbox-nn-signaling.exe; do \
 	  if test -f "$(builddir)/$$library"; then \
 	    $(MKDIR_P) "$(DESTDIR)$(bindir)" || exit $$?; \
 	    $(INSTALL_PROGRAM) "$(builddir)/$$library" "$(DESTDIR)$(bindir)/$$library" || exit $$?; \

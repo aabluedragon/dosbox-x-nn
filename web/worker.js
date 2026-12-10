@@ -157,41 +157,60 @@ onmessage = (e) => {
     case 'start': {
       try {
         if (typeof m.drcLimit === 'number') Module.__drcLimit = m.drcLimit;
+        if(m.env){
+          for(const [key,value] of Object.entries(m.env)){
+            const k=new TextEncoder().encode(key),v=new TextEncoder().encode(String(value));
+            if(k.length>64||v.length>4096)throw new Error('Environment value too long');
+            const pointer=Module._BROWSER_NET_Buffer(),heap=Module.HEAPU8||HEAPU8;heap.set(k,pointer);heap.set(v,pointer+k.length);
+            if(!Module._BROWSER_NET_SetEnvironment(k.length,v.length))throw new Error('Unsupported runtime environment key');
+          }
+        }
         let conf = m.conf || '';
         if (m.network) {
-          const {mode,host,port} = m.network;
-          remoteViewer = mode === 'streamnet';
+          const {mode,host,port,role} = m.network;
+          const hosting=role==='host';
+          remoteViewer = mode === 'streamnet' && !hosting;
           if (mode === 'ipx') conf += '\n[ipx]\nipx=true\n';
           if (mode === 'streamnet') conf += '\n[streamnet]\nstreamnet=true\nmode=remote\n';
+          if (mode === 'inputnet') conf += '\n[streamnet]\nstreamnet=true\nmode=lockstep\n';
           if (mode === 'rollback') conf += '\n[streamnet]\nstreamnet=true\nmode=rollback\n';
-          if (mode === 'serial') conf += `\n[serial]\nserial1=nullmodem server:${host} port:${port} sock:1\n`;
+          if(mode==='serial'){const com=/^serial[1-4]$/.test(m.network.serialPort||'')?m.network.serialPort:'serial1';conf+=hosting?`\n[serial]\n${com}=nullmodem port:${port} sock:1 nonlocal:1\n`:`\n[serial]\n${com}=nullmodem server:${host} port:${port} sock:1\n`;}
         }
+        if(m.commands){let prefix='';if(m.network?.mode==='ipx')prefix=m.network.role==='host'?`IPXNET STARTSERVER ${m.network.port}\n`:`IPXNET CONNECT ${m.network.host} ${m.network.port}\n`;conf+='\n[autoexec]\n'+prefix+m.commands+'\n';}
         FS.writeFile('/dosbox-x.conf', conf);
         if (m.files || m.network?.mode === 'rollback') {
           fsMkdirs('/c');
           for (const f of (m.files || [])) {
+            if(typeof f.path!=='string'||!f.path.startsWith('/c/')||f.path.split('/').some(p=>p==='..'||p==='.'||p.includes('\\')))throw new Error('Invalid imported file path');
             const dir = f.path.substring(0, f.path.lastIndexOf('/'));
             if (dir) fsMkdirs(dir);
             FS.writeFile(f.path, new Uint8Array(f.data));
           }
         }
+        if(m.commands){fsMkdirs('/c');FS.chdir('/c');}
         const args = ['-conf', '/dosbox-x.conf'];
-        if (m.mount || m.network?.mode === 'rollback') args.push('-c', 'MOUNT C /c', '-c', 'C:');
+        if (!m.commands && (m.mount || m.network?.mode === 'rollback')) args.push('-c', 'MOUNT C /c', '-c', 'C:');
         if (m.network) {
-          const {mode,host,port} = m.network;
-          if (mode === 'ipx') args.push('-c',`IPXNET CONNECT ${host} ${port}`);
+          const {mode,host,port,role} = m.network;
+          if(role==='host') {
+            if(mode==='ipx'&&!m.commands)args.push('-c',`IPXNET STARTSERVER ${port}`);
+            else if(['streamnet','rollback','inputnet'].includes(mode))args.push('-streamnet-server',String(port));
+          } else {
+          if (mode === 'ipx'&&!m.commands) args.push('-c',`IPXNET CONNECT ${host} ${port}`);
           if (mode === 'rollback') args.push('-streamnet-connect',`${host}:${port}`);
-          if (mode === 'streamnet') args.push('-streamnet-connect',`${host}:${port}`);
+          if (mode === 'streamnet' || mode === 'inputnet') args.push('-streamnet-connect',`${host}:${port}`);
+          }
         }
         postMessage({ type: 'started' });
         if (!m.noAudio && !remoteViewer) startAudioPump();
-        (typeof callMain === 'function' ? callMain : Module.callMain)(args); /* JSPI: returns a promise-like, runs on */
+        Promise.resolve((typeof callMain === 'function' ? callMain : Module.callMain)(args)).then(()=>postMessage({type:'exited'})).catch(err=>postMessage({type:'critical',line:String(err)}));
       } catch (err) {
         postMessage({ type: 'status', text: 'Start failed: ' + err });
       }
       break;
     }
 
+    case 'network-peer-state': Module._BROWSER_NET_PeerState(m.peer,m.alive?1:0); break;
     case 'network-disconnected': if (m.id) Module._BROWSER_NET_SetClosed(m.id); break;
     case 'network-receive': {
       const data = new Uint8Array(m.data);
@@ -199,7 +218,8 @@ onmessage = (e) => {
       const ptr = Module._BROWSER_NET_Buffer();
       const heap = Module.HEAPU8 || HEAPU8;
       heap.set(data,ptr);
-      if (!Module._BROWSER_NET_Inject(m.id,data.length)) postMessage({type:'network-overflow',id:m.id});
+      const accepted=m.host===undefined?Module._BROWSER_NET_Inject(m.id,data.length):Module._BROWSER_NET_InjectFrom(m.id,data.length,m.host,m.port);
+      if (!accepted) postMessage({type:'network-overflow',id:m.id});
       break;
     }
     case 'key':

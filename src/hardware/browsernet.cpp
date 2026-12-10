@@ -11,6 +11,10 @@
 #include <cstring>
 #include <sstream>
 #include <iomanip>
+#if defined(WIN32)
+#include <windows.h>
+#endif
+#include <deque>
 
 namespace {
 struct Api {
@@ -18,6 +22,9 @@ struct Api {
     uint32_t (*api_version)() = nullptr;
     const char *(*last_error)() = nullptr;
     void *(*create)(uint16_t,uint32_t,const char *) = nullptr;
+    void *(*create_client)(uint16_t,uint32_t) = nullptr;
+    int (*rtc_offer)(const void *,uint32_t,uint16_t,const uint8_t *,size_t,uint8_t *,size_t) = nullptr;
+    int (*signal_start)(const void *,const uint8_t *,size_t) = nullptr;
     void (*destroy)(void *) = nullptr;
     void (*certificate_hash)(const void *,uint8_t *) = nullptr;
     int (*feed)(const void *,uint32_t,uint16_t,const uint8_t *,size_t) = nullptr;
@@ -52,6 +59,9 @@ struct Api {
         LOAD(certificate_hash) LOAD(feed) LOAD(network_receive) LOAD(receive)
         LOAD(send) LOAD(accept) LOAD(alive) LOAD(disconnect) LOAD(peer_address)
 #undef LOAD
+        create_client=reinterpret_cast<decltype(create_client)>(SDL_LoadFunction(library,"nnweb_create_client"));
+        rtc_offer=reinterpret_cast<decltype(rtc_offer)>(SDL_LoadFunction(library,"nnweb_rtc_offer"));
+        signal_start=reinterpret_cast<decltype(signal_start)>(SDL_LoadFunction(library,"nnweb_signal_start"));
         if (api_version() != 1) { SDL_UnloadObject(library); library = nullptr; }
     }
 };
@@ -59,6 +69,79 @@ Api &api() { static Api value; return value; }
 std::mutex sockets_mutex;
 std::map<UDPsocket,std::shared_ptr<BrowserNet>> sockets;
 std::vector<std::weak_ptr<BrowserNet>> listeners;
+struct NativeClientLink {
+    bool client=true,signal_started=false;
+    uint32_t peer=0;
+    IPaddress alias={};
+    std::deque<std::vector<uint8_t>> pending;
+    size_t bytes=0;
+    std::string offer,answer;
+    uint32_t last_offer_poll=0;
+};
+std::map<UDPsocket,std::shared_ptr<NativeClientLink>> client_links;
+std::shared_ptr<NativeClientLink> client_link(UDPsocket socket) {
+    std::lock_guard<std::mutex> guard(sockets_mutex);
+    auto found=client_links.find(socket);return found==client_links.end()?nullptr:found->second;
+}
+bool client_requested(BrowserNetMode mode) {
+    const char *selected=std::getenv("NN_BROWSER_CLIENT");if(!selected)return false;
+    const std::string name=selected;
+    return (mode==BrowserNetMode::Ipx&&name=="ipx") ||
+      (mode==BrowserNetMode::Streamnet&&(name=="streamnet"||name=="inputnet")) ||
+      (mode==BrowserNetMode::Rollback&&name=="rollback") || (mode==BrowserNetMode::Serial&&name=="serial");
+}
+// SDL opens UTF-8 paths on Windows as well as Unix. Setup files often live
+// in a user's temporary directory, whose name need not be ASCII.
+bool read_setup_file(const char *path,std::string &value) {
+    SDL_RWops *file=SDL_RWFromFile(path,"rb");if(!file)return false;
+    value.resize(65537);const size_t size=SDL_RWread(file,&value[0],1,value.size());
+    const int closed=SDL_RWclose(file);value.resize(size);return closed==0 && size>0 && size<=65536;
+}
+bool write_setup_file(const char *path,const std::string &value) {
+    SDL_RWops *file=SDL_RWFromFile(path,"wb");if(!file)return false;
+    const size_t size=SDL_RWwrite(file,value.data(),1,value.size());
+    const int closed=SDL_RWclose(file);return closed==0 && size==value.size();
+}
+bool replace_setup_file(const std::string &from,const std::string &to) {
+#if defined(WIN32)
+    auto wide=[](const std::string &path){
+        const int length=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path.c_str(),-1,nullptr,0);
+        if(length<=0)return std::wstring();std::wstring result(size_t(length),L'\0');
+        if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path.c_str(),-1,&result[0],length))return std::wstring();return result;
+    };
+    const auto source=wide(from),destination=wide(to);if(source.empty()||destination.empty())return false;
+    return MoveFileExW(source.c_str(),destination.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
+#else
+    return std::rename(from.c_str(),to.c_str())==0;
+#endif
+}
+void poll_offer(UDPsocket socket,BrowserNet &bridge,NativeClientLink &link) {
+    const uint32_t now=SDL_GetTicks();if(now-link.last_offer_poll<100)return;
+    link.last_offer_poll=now;
+    if(!link.signal_started){
+        const char *path=std::getenv("NN_BROWSER_SIGNAL_FILE");
+        if(path){std::string value;if(read_setup_file(path,value))link.signal_started=bridge.StartSignaling(value);}
+    }
+    const char *input=std::getenv("NN_BROWSER_OFFER_FILE"),*output=std::getenv("NN_BROWSER_ANSWER_FILE");
+    if(!input||!output||link.peer||!api().rtc_offer)return;
+    if(link.answer.empty()) {
+        std::string value;if(!read_setup_file(input,value)||value==link.offer)return;
+        link.offer=value;
+        IPaddress local=*SDLNet_UDP_GetPeerAddress(socket,-1);
+        const char *advertised=std::getenv("NN_BROWSER_ADDRESS");
+        if(SDLNet_ResolveHost(&local,advertised?advertised:"127.0.0.1",bridge.Port())!=0)return;
+        std::vector<uint8_t> answer(131072);
+        // BrowserNet's engine is owned by the shared socket; the exported
+        // helper below supplies the opaque handle without opening a socket.
+        int size=bridge.AnswerOffer(SDL_SwapBE32(local.host),SDL_SwapBE16(local.port),value,answer.data(),answer.size());
+        if(size<=0){LOG_MSG("WEBNET: invalid WebRTC offer: %s",api().last_error());return;}
+        link.answer.assign(reinterpret_cast<const char *>(answer.data()),size);
+    }
+    const std::string temporary=std::string(output)+".tmp";
+    if(!write_setup_file(temporary.c_str(),link.answer))return;
+    if(replace_setup_file(temporary,output)){LOG_MSG("WEBNET: WebRTC answer written; waiting for the browser host");link.answer.clear();}
+}
+
 std::shared_ptr<BrowserNet> lookup(UDPsocket socket) {
     std::lock_guard<std::mutex> guard(sockets_mutex);
     auto found = sockets.find(socket);
@@ -94,6 +177,10 @@ std::shared_ptr<BrowserNet> BrowserNet::Create(uint16_t port, BrowserNetMode mod
     return bridge;
 }
 BrowserNet::~BrowserNet() { api().destroy(engine); }
+int BrowserNet::AnswerOffer(uint32_t host,uint16_t port,const std::string &offer,uint8_t *out,size_t capacity) {
+    return api().rtc_offer?api().rtc_offer(engine,host,port,reinterpret_cast<const uint8_t *>(offer.data()),offer.size(),out,capacity):-1;
+}
+
 bool BrowserNet::Feed(const IPaddress &source,const void *data,size_t size) {
     const char *local = std::getenv("NN_RP_LOCAL_ONLY");
     if (local && *local && *local != '0' && SDL_SwapBE32(source.host) != 0x7f000001u) return false;
@@ -115,6 +202,8 @@ bool BrowserNet::PeerAddress(uint32_t peer,IPaddress &address) {
     address.host = SDL_SwapBE32(host); address.port = SDL_SwapBE16(port); return true;
 }
 void BrowserNet::Disconnect(uint32_t peer) { api().disconnect(engine,peer); }
+bool BrowserNet::StartSignaling(const std::string &config){return api().signal_start&&api().signal_start(engine,reinterpret_cast<const uint8_t *>(config.data()),config.size())==0;}
+
 std::string BrowserNet::Fingerprint() const {
     uint8_t hash[32] = {}; api().certificate_hash(engine,hash);
     std::ostringstream result; result << std::hex << std::setfill('0');
@@ -124,19 +213,58 @@ std::string BrowserNet::Fingerprint() const {
 bool BrowserNet_IsVirtual(const IPaddress &address) { return (SDL_SwapBE32(address.host) & 0xf0000000u) == 0xf0000000u && address.host != 0xffffffffu; }
 bool BrowserNet_PeerAlive(UDPsocket socket,const IPaddress &address) {
     auto bridge = lookup(socket);
+    if(auto client=client_link(socket)){if(client->client)return !client->peer || (bridge&&bridge->Alive(client->peer));}
     return !BrowserNet_IsVirtual(address) || (bridge && bridge->Alive(SDL_SwapBE32(address.host) & 0x0fffffffu));
 }
 bool BrowserNet_Attach(UDPsocket socket,uint16_t port,BrowserNetMode mode) {
     if (!socket) return false;
+    if(port==0) {
+        if(!client_requested(mode))return false;
+        auto *local=SDLNet_UDP_GetPeerAddress(socket,-1);if(!local||!api().create_client)return false;
+        const uint16_t bound=SDL_SwapBE16(local->port);
+        void *engine=api().create_client(bound,static_cast<uint32_t>(mode));if(!engine)return false;
+        auto bridge=BrowserNet::Adopt(engine,bound,mode);
+        auto link=std::make_shared<NativeClientLink>();
+        std::lock_guard<std::mutex> guard(sockets_mutex);
+        sockets[socket]=bridge;client_links[socket]=link;
+        LOG_MSG("WEBNET: native WebRTC client uses its existing UDP port %u",unsigned(bound));
+        const char *status=std::getenv("NN_BROWSER_STATUS_FILE");
+        if(status)write_setup_file(status,"{\"port\":"+std::to_string(bound)+",\"state\":\"waiting-offer\"}\n");
+        return true;
+    }
+
     auto bridge = BrowserNet::Create(port,mode);
     if (!bridge) return false;
     std::lock_guard<std::mutex> guard(sockets_mutex);
     sockets[socket] = bridge;
+    if(std::getenv("NN_BROWSER_HOST")){
+        auto link=std::make_shared<NativeClientLink>();link->client=false;client_links[socket]=link;
+        if(const char *status=std::getenv("NN_BROWSER_STATUS_FILE"))write_setup_file(status,"{\"port\":"+std::to_string(port)+",\"state\":\"hosting\"}\n");
+    }
     return true;
 }
 int BrowserNet_UDPSend(UDPsocket socket,int channel,UDPpacket *packet) {
     auto bridge = lookup(socket);
     if (!bridge) return SDLNet_UDP_Send(socket,channel,packet);
+    if(auto link=client_link(socket)) {
+      if(link->client){
+        poll_offer(socket,*bridge,*link);
+        if(channel>=0){auto *peer=SDLNet_UDP_GetPeerAddress(socket,channel);if(peer)link->alias=*peer;}
+        else link->alias=packet->address;
+        if(!link->peer)link->peer=bridge->Accept();
+        if(!link->peer){
+            if(packet->len<0||packet->len>65507||link->pending.size()>=128||link->bytes+size_t(packet->len)>4u*1024u*1024u)return 0;
+            link->pending.emplace_back(packet->data,packet->data+packet->len);link->bytes+=packet->len;
+            packet->status=packet->len;flush(socket,*bridge);return 1;
+        }
+        while(!link->pending.empty()){
+            auto &bytes=link->pending.front();if(!bridge->Send(link->peer,bytes.data(),bytes.size()))return 0;
+            link->bytes-=bytes.size();link->pending.pop_front();
+        }
+        const bool sent=bridge->Send(link->peer,packet->data,packet->len);flush(socket,*bridge);
+        packet->status=sent?packet->len:0;return sent?1:0;
+      }
+    }
     flush(socket,*bridge);
     if (!BrowserNet_IsVirtual(packet->address)) return SDLNet_UDP_Send(socket,channel,packet);
     uint32_t peer = SDL_SwapBE32(packet->address.host) & 0x0fffffffu;
@@ -146,6 +274,15 @@ int BrowserNet_UDPSend(UDPsocket socket,int channel,UDPpacket *packet) {
 int BrowserNet_UDPRecv(UDPsocket socket,UDPpacket *packet) {
     auto bridge = lookup(socket);
     if (!bridge) return SDLNet_UDP_Recv(socket,packet);
+    auto client=client_link(socket);
+    if(client)poll_offer(socket,*bridge,*client);
+    if(client&&client->client){
+        if(!client->peer)client->peer=bridge->Accept();
+        if(client->peer)while(!client->pending.empty()){
+            auto& data=client->pending.front();if(!bridge->Send(client->peer,data.data(),data.size()))break;
+            client->bytes-=data.size();client->pending.pop_front();
+        }
+    }
     flush(socket,*bridge);
     auto receive_browser = [&]() {
         uint32_t peer = 0;
@@ -154,6 +291,11 @@ int BrowserNet_UDPRecv(UDPsocket socket,UDPpacket *packet) {
         packet->len = size; packet->channel = -1; packet->status = size;
         packet->address.host = SDL_SwapBE32(0xf0000000u | peer);
         packet->address.port = SDL_SwapBE16(bridge->Port());
+        if(client&&client->client){
+            if(!client->peer)client->peer=bridge->Accept();
+            if(peer!=client->peer)return 0;
+            packet->address=client->alias;
+        }
         return 1;
     };
     // Alternate priority so sustained traffic from either transport cannot
@@ -169,7 +311,7 @@ int BrowserNet_UDPRecv(UDPsocket socket,UDPpacket *packet) {
     return receive_browser();
 }
 void BrowserNet_UDPClose(UDPsocket socket) {
-    { std::lock_guard<std::mutex> guard(sockets_mutex); sockets.erase(socket); }
+    { std::lock_guard<std::mutex> guard(sockets_mutex); sockets.erase(socket); client_links.erase(socket); }
     SDLNet_UDP_Close(socket);
 }
 std::string BrowserNet_Status(const std::string &hostname) {
@@ -194,15 +336,17 @@ std::string BrowserNet_Status(const std::string &hostname) {
 #include <cstring>
 #include "SDL.h"
 namespace {
-struct WebSocket { int ready = 0; bool open = true; unsigned id = 0; IPaddress peer = {}; IPaddress local = {}; std::deque<std::vector<uint8_t>> packets; size_t bytes = 0; };
+struct WebPacket { std::vector<uint8_t> data; IPaddress source={}; bool explicit_source=false; };
+struct WebSocket { int ready=0; bool open=true; unsigned id=0; IPaddress peer={},local={}; std::deque<WebPacket> packets; size_t bytes=0; };
+std::map<uint32_t,bool> web_peers;
 struct WebSet { std::vector<unsigned> ids; };
 std::map<unsigned,WebSocket *> web_sockets;
 unsigned next_socket = 1;
 uint8_t ingress[65535];
-EM_JS(void, web_open, (unsigned id), { if (typeof postMessage === 'function') postMessage({type:'network-open',id:id}); });
-EM_JS(void, web_send, (unsigned id,const uint8_t *data,int size), {
+EM_JS(void, web_open, (unsigned id,unsigned port), { if(typeof postMessage==='function')postMessage({type:'network-open',id:id,port:port}); });
+EM_JS(void, web_send, (unsigned id,const uint8_t *data,int size,unsigned host,unsigned port), {
     var packet = HEAPU8.slice(data,data+size);
-    postMessage({type:'network-send',id:id,data:packet.buffer},[packet.buffer]);
+    postMessage({type:'network-send',id:id,data:packet.buffer,host:host,port:port},[packet.buffer]);
 });
 EM_JS(void, web_close, (unsigned id), { postMessage({type:'network-close',id:id}); });
 }
@@ -214,6 +358,15 @@ EMSCRIPTEN_KEEPALIVE void BROWSER_NET_PushKey(int scancode,int down) {
     SDL_PushEvent(&event);
 }
 EMSCRIPTEN_KEEPALIVE uint8_t *BROWSER_NET_Buffer() { return ingress; }
+EMSCRIPTEN_KEEPALIVE int BROWSER_NET_SetEnvironment(int key_length,int value_length) {
+    if(key_length<1||key_length>64||value_length<0||value_length>4096)return 0;
+    std::string key(reinterpret_cast<const char *>(ingress),key_length);
+    std::string value(reinterpret_cast<const char *>(ingress+key_length),value_length);
+    if(key.find('\0')!=std::string::npos||value.find('\0')!=std::string::npos)return 0;
+    const bool allowed=key=="USER"||key=="USERNAME"||key=="NN_RP_AUTH_TOKEN"||key=="NN_RP_AUTH_SECRET"||key=="NN_BROWSER_CLIENT";
+    return allowed && setenv(key.c_str(),value.c_str(),1)==0;
+}
+
 EMSCRIPTEN_KEEPALIVE void BROWSER_NET_SetClosed(unsigned id) {
     auto found = web_sockets.find(id); if (found != web_sockets.end()) found->second->open = false;
 }
@@ -222,15 +375,30 @@ EMSCRIPTEN_KEEPALIVE int BROWSER_NET_Inject(unsigned id,int size) {
     if (found == web_sockets.end() || size < 0 || size > 65535) return 0;
     auto &socket = *found->second;
     if (socket.packets.size() >= 2048 || socket.bytes + size > 4u*1024u*1024u) return 0;
-    socket.packets.emplace_back(ingress,ingress+size); socket.bytes += size; socket.ready = 1;
+    WebPacket packet; packet.data.assign(ingress,ingress+size); socket.packets.push_back(std::move(packet)); socket.bytes += size; socket.ready = 1;
     return 1;
 }
+EMSCRIPTEN_KEEPALIVE int BROWSER_NET_InjectFrom(unsigned id,int size,uint32_t host,uint16_t port) {
+    if(!BROWSER_NET_Inject(id,size))return 0;
+    auto& packet=web_sockets.at(id)->packets.back();
+    packet.explicit_source=true;packet.source.host=SDL_SwapBE32(host);packet.source.port=SDL_SwapBE16(port);
+    return 1;
+}
+EMSCRIPTEN_KEEPALIVE void BROWSER_NET_PeerState(uint32_t peer,int alive) {web_peers[peer]=alive!=0;}
+}
+#undef SDLNet_ResolveHost
+int BrowserNet_ResolveHost(IPaddress *address,const char *host,uint16_t port) {
+    // Emscripten's synthetic DNS must not turn the local IPX driver into a
+    // remote peer: localhost connects to another socket in this same VM.
+    if(host && std::strcmp(host,"localhost")==0){address->host=SDL_SwapBE32(0x7f000001u);address->port=SDL_SwapBE16(port);return 0;}
+    return SDLNet_ResolveHost(address,host,port);
 }
 bool BrowserNet_SocketOpen(UDPsocket socket) { return reinterpret_cast<WebSocket *>(socket)->open; }
 UDPsocket BrowserNet_UDPOpen(uint16_t port) {
     auto *socket = new WebSocket; socket->id = next_socket++;
     socket->local.host = SDL_SwapBE32(0x7f000001); socket->local.port = SDL_SwapBE16(port ? port : uint16_t(20000 + socket->id));
     web_sockets[socket->id] = socket;
+    web_open(socket->id,SDL_SwapBE16(socket->local.port));
     return reinterpret_cast<UDPsocket>(socket);
 }
 int BrowserNet_UDPBind(UDPsocket socket,int channel,const IPaddress *address) {
@@ -242,20 +410,33 @@ IPaddress *BrowserNet_UDPPeer(UDPsocket socket,int channel) {
     return channel < 0 ? &web->local : &web->peer;
 }
 int BrowserNet_UDPSend(UDPsocket socket,int channel,UDPpacket *packet) {
-    auto *web = reinterpret_cast<WebSocket *>(socket);
-    if (!web->open) { packet->status = 0; return 0; }
-    if (channel < 0) web->peer = packet->address;
-    web_open(web->id); web_send(web->id,packet->data,packet->len);
-    packet->status = packet->len; return 1;
+    auto *web=reinterpret_cast<WebSocket *>(socket);
+    if(!web->open || packet->len<0 || packet->len>65535){packet->status=0;return 0;}
+    const IPaddress to=channel<0?packet->address:web->peer;
+    if(channel<0)web->peer=to;
+    // IPXNET's local game driver must reach its in-browser server locally.
+    // Every queued datagram retains its own source; peer traffic cannot alias.
+    if(SDL_SwapBE32(to.host)==0x7f000001u)for(auto& item:web_sockets){
+        auto *other=item.second;
+        if(other!=web && other->open && other->local.port==to.port){
+            if(other->packets.size()>=2048 || other->bytes+packet->len>4u*1024u*1024u){packet->status=0;return 0;}
+            WebPacket data;data.data.assign(packet->data,packet->data+packet->len);data.source=web->local;data.explicit_source=true;
+            other->packets.push_back(std::move(data));other->bytes+=packet->len;other->ready=1;
+            packet->status=packet->len;return 1;
+        }
+    }
+    web_open(web->id,SDL_SwapBE16(web->local.port));
+    web_send(web->id,packet->data,packet->len,SDL_SwapBE32(to.host),SDL_SwapBE16(to.port));
+    packet->status=packet->len;return 1;
 }
 int BrowserNet_UDPRecv(UDPsocket socket,UDPpacket *packet) {
     auto *web = reinterpret_cast<WebSocket *>(socket);
     if (web->packets.empty()) { web->ready = 0; return 0; }
-    auto data = std::move(web->packets.front()); web->packets.pop_front(); web->bytes -= data.size();
+    auto data = std::move(web->packets.front()); web->packets.pop_front(); web->bytes -= data.data.size();
     web->ready = !web->packets.empty();
-    if (data.size() > size_t(packet->maxlen)) return 0;
-    std::memcpy(packet->data,data.data(),data.size()); packet->len = int(data.size());
-    packet->address = web->peer; packet->channel = 0; packet->status = packet->len; return 1;
+    if (data.data.size() > size_t(packet->maxlen)) return 0;
+    std::memcpy(packet->data,data.data.data(),data.data.size()); packet->len = int(data.data.size());
+    packet->address = data.explicit_source?data.source:web->peer; packet->channel = 0; packet->status = packet->len; return 1;
 }
 void BrowserNet_UDPClose(UDPsocket socket) {
     if (!socket) return;
@@ -276,8 +457,12 @@ int BrowserNet_CheckSockets(SDLNet_SocketSet set,uint32_t timeout) {
     }
     return count;
 }
-bool BrowserNet_PeerAlive(UDPsocket,const IPaddress &) { return true; }
+bool BrowserNet_PeerAlive(UDPsocket socket,const IPaddress &address) {
+    const uint32_t host=SDL_SwapBE32(address.host);
+    if((host&0xf0000000u)==0xf0000000u && host!=0xffffffffu){auto p=web_peers.find(host&0x0fffffffu);return p!=web_peers.end()&&p->second;}
+    return BrowserNet_SocketOpen(socket);
+}
 bool BrowserNet_Attach(UDPsocket,uint16_t,BrowserNetMode) { return false; }
-bool BrowserNet_IsVirtual(const IPaddress &) { return false; }
+bool BrowserNet_IsVirtual(const IPaddress &address) {return (SDL_SwapBE32(address.host)&0xf0000000u)==0xf0000000u && address.host!=0xffffffffu;}
 std::string BrowserNet_Status(const std::string &) { return "Browser client: connection is configured on the web page.\n"; }
 #endif

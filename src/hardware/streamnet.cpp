@@ -925,11 +925,14 @@ bool STREAMNET_ProposeCycleMax(uint32_t newmax,bool reset_counters) {
 static uint32_t STREAMNET_MachineHash(void) {
     uint32_t h = 2166136261u;
 
-    const uint8_t *regs = (const uint8_t*)&cpu_regs;
-    for (size_t i=0;i < sizeof(cpu_regs);i++) { h ^= regs[i]; h *= 16777619u; }
-
-    const uint8_t *segs = (const uint8_t*)&Segs;
-    for (size_t i=0;i < sizeof(Segs);i++) { h ^= segs[i]; h *= 16777619u; }
+    // Hash guest values, never host-sized members or structure padding.
+    // InputNet compares native 64-bit machines with 32-bit WASM machines.
+    const auto add=[&h](uint32_t value){
+        for(unsigned i=0;i<4;i++){h^=(value>>(8u*i))&0xffu;h*=16777619u;}
+    };
+    for(unsigned i=0;i<8;i++)add(cpu_regs.regs[i].dword[0]);
+    add(cpu_regs.ip.dword[0]);add((uint32_t)cpu_regs.flags);
+    for(unsigned i=0;i<6;i++){add((uint32_t)Segs.val[i]);add((uint32_t)Segs.phys[i]);}
 
     if (MemBase != NULL) {
         size_t bytes = (size_t)MEM_TotalPages() * 4096u;
@@ -937,7 +940,7 @@ static uint32_t STREAMNET_MachineHash(void) {
 
         /* Word at a time: byte at a time over 640KB would be noticeable. */
         const uint32_t *p32 = (const uint32_t*)MemBase;
-        for (size_t i=0;i < bytes/4u;i++) { h ^= p32[i]; h *= 16777619u; }
+        for (size_t i=0;i < bytes/4u;i++) { h ^= SDL_SwapLE32(p32[i]); h *= 16777619u; }
     }
 
     return h;
@@ -2641,6 +2644,7 @@ static bool STREAMNET_OpenSocket(uint16_t port) {
         return false;
     }
 
+    if(port==0)BrowserNet_Attach(streamnet_socket,0,streamnet_rollback?BrowserNetMode::Rollback:BrowserNetMode::Streamnet);
     streamnet_active_port = port;
     return true;
 }
@@ -2838,7 +2842,7 @@ static bool STREAMNET_Connect(const char *host,uint16_t port,std::string &errmsg
 
         /* Generous: before answering, the server has to snapshot its complete
          * emulator state, which on a large machine takes a few seconds. */
-        if (!welcomed && (GetTicks() - start) > 30000u) {
+        if (!welcomed && (GetTicks() - start) > (std::getenv("NN_BROWSER_CLIENT")?180000u:30000u)) {
             errmsg = "no answer from the server";
             STREAMNET_CloseLink(NULL,false);
             return false;
@@ -2971,6 +2975,9 @@ static void STREAMNET_FinishJoin(void) {
 /* Tick handler - the heartbeat of the lockstep                               */
 /* ------------------------------------------------------------------------- */
 
+static void RB_QueueTyping(const std::string &text);
+static unsigned int RB_Participants(void);
+
 static void STREAMNET_TickHandler(void) {
     if (streamnet_busy) return;
     streamnet_busy = true;
@@ -3055,6 +3062,14 @@ static void STREAMNET_TickHandler(void) {
     streamnet_frame++;
     streamnet_stat_frames++;
 
+    // InputNet also starts from the shared DOS prompt. Put the host's batch
+    // into the ordinary input frames once all expected players are ready.
+    if(streamnet_is_server && !streamnet_rbautorun_done && streamnet_rbplayers>0 &&
+       !streamnet_rbautorun.empty() && dos_shell_reading_input && RB_Participants()>=streamnet_rbplayers) {
+        streamnet_rbautorun_done=true;
+        LOG_MSG("STREAMNET: %u participants: typing \"%s\"",RB_Participants(),streamnet_rbautorun.c_str());
+        RB_QueueTyping(streamnet_rbautorun);
+    }
     STREAMNET_SendLocalInput();
 
     if (STREAMNET_WaitForPeers(streamnet_frame)) {
