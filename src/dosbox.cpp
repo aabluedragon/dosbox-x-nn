@@ -5445,6 +5445,9 @@ void DOSBOX_SetupConfigSections(void) {
     Pbool->Set_help("Enable ipx over UDP/IP emulation.");
     Pbool->SetBasic(true);
 
+    Pbool = secprop->Add_bool("ethernet",Property::Changeable::WhenIdle,false);
+    Pbool->Set_help("Carry guest IPv4 and ARP Ethernet frames through IPXNET for native/browser Windows LAN play.");
+
     const char* streamnetcyclesync[] = { "auto", "freeze", "off", 0 };
 
     secprop=control->AddSection_prop("streamnet",&Null_Init,true);

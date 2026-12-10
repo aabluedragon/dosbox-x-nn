@@ -49,7 +49,7 @@ for folder in keep:
     binary = (executable / 'Contents' / 'MacOS' / 'dosbox-x') if macos else executable
     if f'{release}, '.encode() not in binary.read_bytes() and release.encode() + b'\0' not in binary.read_bytes():
         sys.exit(f'{binary} was not built as release {release}: set NN_RELEASE in include/nn_version.h, build again')
-    (stage / folder / 'nn-capabilities.json').write_text('{"win95Ipx":true,"win95FastBoot":true,"streamnetRemote":true,"filemount":true,"streamnetHideScreen":true,"streamnetShellGuard":true,"streamnetMouse":true,"streamnetMotion":true,"filemountAsar":true,"streamnetAdaptive":true,"streamnetPointer":true,"diskLayer":true,"streamnetLockdown":true,"streamnetPredict":true,"streamnetPredictView":true,"streamnetBlockKeys":true,"streamnetReportInput":true,"nnControl":true,"streamnetBlockKeysLive":true,"streamnetMove":true,"streamnetViewerScaling":true,"streamnetAuth":true,"streamnetLocalLinks":true,"filemountKeep":true,"rollbackNet":true,"rollbackNetCluster":true,"rollbackNetSeats":true,"rollbackNetMaxCycles":true,"rollbackNetFileRules":true,"rollbackNetForceFiles":true,"streamnetViewerFiles":true}\n')
+    shutil.copy2(Path(__file__).parent / 'nn-capabilities.json', stage / folder / 'nn-capabilities.json')
 license_file = next((root / name for name in ['COPYING', 'COPYING.txt'] if (root / name).is_file()), None)
 if license_file:
     shutil.copy2(license_file, stage / 'COPYING')

@@ -126,3 +126,19 @@ CARGO_TARGET_DIR=build-browsernet cargo build --manifest-path src/browsernet/Car
 python3 tests/browsernet_client_tests.py
 python3 tests/inputnet_start_tests.py
 ```
+
+
+NukemNet uses native DOSBox-X-NN on desktop and this WASM build in browsers for
+both DOS and Windows 95. `[ipx] ethernet=true` carries IPv4 and ARP frames with a
+versioned `NNE1` envelope through the same IPXNET socket. Native builds advertise
+`win95Ethernet` in `nn-capabilities.json`. Maximum Ethernet frames remain intact;
+`python3 tests/ethernet_crossplay_tests.py` exercises the real NE2000 transmitter
+and receiver through IPXNET. No guest executable patch is needed.
+
+The embedded worker mounts File-backed pages under `/c`. Large disk images do
+not occupy the WASM heap. Storage RPC pauses the guest, lists changed pages,
+reads bounded chunks, rebases committed File snapshots, then resumes. The host
+must abort failed writes, keep the worker alive for retry, and acknowledge each
+committed file before resuming. `node --test web/guest-files.test.cjs` covers
+sparse files and truncation. `web/catalogue.json` was exported from CONFIG in the
+same WASM build (full configuration and all 932 property help records).

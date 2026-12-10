@@ -38,7 +38,7 @@ static bool ipxServerLocalOnly = false;  // NukemNet: env NN_RP_LOCAL_ONLY (127.
 packetBuffer connBuffer[SOCKETTABLESIZE];
 
 // Booted guests send full Ethernet IPX frames; keep the DOS API limit unchanged.
-uint8_t inBuffer[1500];
+uint8_t inBuffer[2048];
 PackedIP ipconnguest[SOCKETTABLESIZE]; // the MAC address associated with each connection
 IPaddress ipconn[SOCKETTABLESIZE];  // Active TCP/IP connection 
 UDPsocket tcpconn[SOCKETTABLESIZE];  // Active TCP/IP connections

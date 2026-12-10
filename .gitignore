@@ -162,3 +162,5 @@ build-wasm/
 /src/dosbox-nn-signaling.exe
 !src/browsernet/src/bin/
 !src/browsernet/src/bin/*.rs
+
+/src/nn-capabilities.json

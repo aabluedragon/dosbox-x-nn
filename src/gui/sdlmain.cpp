@@ -274,14 +274,17 @@ typedef enum PROCESS_DPI_AWARENESS {
 # include <string.h>
 # include "keyboard.h"
 
-/* This build runs single-threaded inside a hand-rolled Web Worker (js-dos
- * style): the page thread only composites the transferred OffscreenCanvas,
+/* This build runs single-threaded inside a Web Worker: the page thread only composites the transferred OffscreenCanvas,
  * plays audio and forwards input, so the emulator needs to yield its worker
  * event loop just often enough for onmessage handlers to run. A MessageChannel
  * message is a macrotask without the ~4ms setTimeout clamp, so these yields
  * cost almost nothing; a real setTimeout is still taken a few times a second
  * so timers and housekeeping never starve. */
 EM_ASYNC_JS(void, emscripten_fast_yield, (), {
+  if (Module.__pauseRequested) {
+    Module.__pauseAck?.();
+    await new Promise(resolve => { Module.__resumeGuest = resolve; });
+  }
   if (!Module.__yieldChannel) Module.__yieldChannel = new MessageChannel();
   const ch = Module.__yieldChannel;
   await new Promise(resolve => {
@@ -302,6 +305,7 @@ void EMSCRIPTEN_Yield_Throttled(void) {
         if ((now - last_timer_yield) >= 100.0) {
             last_timer_yield = now;
             emscripten_sleep(0);
+            emscripten_fast_yield();
         }
         else {
             emscripten_fast_yield();

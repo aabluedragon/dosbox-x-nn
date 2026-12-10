@@ -67,6 +67,7 @@ unsigned int ne2k_ipx_highest_variant = 0; // Windows 95 likes to try all three 
 
 #if !defined(OSFREE)
 # if C_IPX
+bool EthernetSendOverIPX(const unsigned char *frame,unsigned int length);
 void ethernetSendToIPX(const unsigned char *outptr, unsigned int outlen, unsigned int vari);
 
 bool is_IPX_ethernet_frame(const unsigned char *buf,unsigned int len,const unsigned char **outbuf,unsigned int *outlen,unsigned int *vari) {
@@ -371,7 +372,8 @@ bx_ne2k_c::write_cr(uint32_t value)
 
 #if !defined(OSFREE)
 # if C_IPX
-		if (ne2k_ipx_redirect && is_IPX_ethernet_frame(&s.mem[s.tx_page_start*256 - BX_NE2K_MEMSTART], s.tx_bytes, &outptr, &outlen, &vari)) {
+		if (EthernetSendOverIPX(&s.mem[s.tx_page_start*256 - BX_NE2K_MEMSTART],s.tx_bytes)) {}
+		else if (ne2k_ipx_redirect && is_IPX_ethernet_frame(&s.mem[s.tx_page_start*256 - BX_NE2K_MEMSTART], s.tx_bytes, &outptr, &outlen, &vari)) {
 			if (ne2k_ipx_highest_variant < vari) ne2k_ipx_highest_variant = vari;
 			if (vari == IPX_OLD_LLC/*TODO: Make configurable*//*Best for Windows 95*/) ethernetSendToIPX(outptr, outlen, vari);
 		}
@@ -1579,6 +1581,11 @@ static void NE2000_Poller(void) {
 
 #if !defined(OSFREE)
 # if C_IPX
+void NE2K_IncomingEthernet(const unsigned char *buf,unsigned int len) {
+    if (!theNE2kDevice || !buf || len<14 || len>1514) return;
+    const unsigned type=(unsigned(buf[12])<<8)|buf[13];
+    if(type==0x0800 || type==0x0806) theNE2kDevice->rx_frame(buf,len);
+}
 void NE2K_IncomingIPX(const unsigned char *buf,unsigned int len) {
 	if (buf == NULL || len < 30) return;
 	if (theNE2kDevice == NULL) return;

@@ -107,9 +107,15 @@ distclean-local:
 	rm -f dosbox-x-arm64 dosbox-x-x86_64
 
 if !EMSCRIPTEN
+nodist_noinst_DATA = nn-capabilities.json
+CLEANFILES = nn-capabilities.json
+nn-capabilities.json: $(top_srcdir)/nukemnet/nn-capabilities.json
+	cp "$(top_srcdir)/nukemnet/nn-capabilities.json" "$@"
+
 # Build the companion explicitly with build-browsernet.sh. Install it alongside
 # the executable only when present, preserving builds on platforms without Rust.
 install-exec-hook:
+	$(INSTALL_DATA) "$(builddir)/nn-capabilities.json" "$(DESTDIR)$(bindir)/nn-capabilities.json"
 	@for library in libdosbox_nn_browsernet.so libdosbox_nn_browsernet.dylib dosbox_nn_browsernet.dll dosbox-nn-signaling dosbox-nn-signaling.exe; do \
 	  if test -f "$(builddir)/$$library"; then \
 	    $(MKDIR_P) "$(DESTDIR)$(bindir)" || exit $$?; \

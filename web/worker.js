@@ -1,4 +1,6 @@
-/* DOSBox-X worker host (js-dos style): the emulator runs entirely in this
+importScripts('guest-files.js');
+let guestFiles, guestExited = false;
+/* DOSBox-X-NN worker host: the emulator runs entirely in this
  * worker; the page thread owns input capture, audio playback and displays the
  * transferred OffscreenCanvas that SDL draws into. */
 
@@ -180,11 +182,13 @@ onmessage = (e) => {
         FS.writeFile('/dosbox-x.conf', conf);
         if (m.files || m.network?.mode === 'rollback') {
           fsMkdirs('/c');
+          guestFiles = installGuestFiles(FS, '/c');
+          for(const dir of m.directories||[]){if(typeof dir!=='string'||!dir.startsWith('/c/')||dir.split('/').some(p=>p==='..'||p==='.'||p.includes('\\')))throw new Error('Invalid guest directory');fsMkdirs(dir);}
           for (const f of (m.files || [])) {
             if(typeof f.path!=='string'||!f.path.startsWith('/c/')||f.path.split('/').some(p=>p==='..'||p==='.'||p.includes('\\')))throw new Error('Invalid imported file path');
             const dir = f.path.substring(0, f.path.lastIndexOf('/'));
             if (dir) fsMkdirs(dir);
-            FS.writeFile(f.path, new Uint8Array(f.data));
+            if(f.file) guestFiles.import(f.path,f.file); else FS.writeFile(f.path,new Uint8Array(f.data));
           }
         }
         if(m.commands){fsMkdirs('/c');FS.chdir('/c');}
@@ -203,7 +207,7 @@ onmessage = (e) => {
         }
         postMessage({ type: 'started' });
         if (!m.noAudio && !remoteViewer) startAudioPump();
-        Promise.resolve((typeof callMain === 'function' ? callMain : Module.callMain)(args)).then(()=>postMessage({type:'exited'})).catch(err=>postMessage({type:'critical',line:String(err)}));
+        Promise.resolve((typeof callMain === 'function' ? callMain : Module.callMain)(args)).then(()=>{guestExited=true;Module.__pauseAck?.();postMessage({type:'exited'});}).catch(err=>postMessage({type:'critical',line:String(err)}));
       } catch (err) {
         postMessage({ type: 'status', text: 'Start failed: ' + err });
       }
@@ -243,6 +247,23 @@ onmessage = (e) => {
                     cycleMax: Module._EMWORKER_CycleMax ? Module._EMWORKER_CycleMax() : 0 });
       break;
 
+    case 'storage': {
+      (async()=>{
+        try {
+          let value;
+          const validPath = p => { if(typeof p!=='string'||!p.startsWith('/c/')||p.split('/').some(v=>v==='..'||v==='.'||v.includes('\\')))throw new Error('Invalid guest path'); };
+          switch(m.method) {
+            case 'pause': if(!guestExited) { Module.__pauseRequested=true; await new Promise(resolve=>{Module.__pauseAck=resolve;}); } break;
+            case 'resume': Module.__pauseRequested=false;Module.__pauseAck=null;Module.__resumeGuest?.();Module.__resumeGuest=null;break;
+            case 'list':value=guestFiles?.list()||[];break;
+            case 'read':validPath(m.args[0]);value=guestFiles.read(...m.args);break;
+            case 'rebase':validPath(m.args[0]);guestFiles.rebase(...m.args);break;
+            default:throw new Error('Unsupported storage request');
+          }
+          postMessage({type:'storage-result',id:m.id,value},value instanceof ArrayBuffer?[value]:[]);
+        }catch(error){postMessage({type:'storage-result',id:m.id,error:String(error.message||error)});}
+      })();break;
+    }
     case 'export': {
       const out = [];
       try { exportTree('/c', out); } catch (err) {}

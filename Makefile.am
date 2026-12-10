@@ -1,13 +1,13 @@
 # Main Makefile for DOSBox-X
 
-EXTRA_DIST = web/index.html web/worker.js web/browsernet.js web/browserhost.js web/signaling.js web/serve.py web/serve.sh \
- nukemnet/BROWSER-NETPLAY.md build-wasm.sh autogen.sh build-browsernet.sh src/browsernet/Cargo.toml src/browsernet/Cargo.lock \
+EXTRA_DIST = web/index.html web/worker.js web/guest-files.js web/guest-files.test.cjs web/catalogue.json web/browsernet.js web/browserhost.js web/signaling.js web/serve.py web/serve.sh \
+ nukemnet/BROWSER-NETPLAY.md nukemnet/nn-capabilities.json build-wasm.sh autogen.sh build-browsernet.sh src/browsernet/Cargo.toml src/browsernet/Cargo.lock \
  src/browsernet/src/lib.rs src/browsernet/src/demux.rs src/browsernet/src/ffi.rs \
  src/browsernet/src/signaling.rs src/browsernet/src/bin/dosbox-nn-signaling.rs \
  src/browsernet/src/framing.rs src/browsernet/src/rtc.rs src/browsernet/src/socket.rs src/browsernet/src/transport.rs \
  src/browsernet/examples/client.rs src/browsernet/examples/echo.rs src/browsernet/examples/rtc_peer.rs src/browsernet/examples/host_probe.rs \
  tools/generate_portable_layouts.py tests/portable_state_fixture.cpp tests/portable_state_tests.py \
- tests/browsernet_serial_echo.asm tests/browsernet_serial_probe.asm tests/rollbacknet_guest_probe.asm tests/browserhost_tests.mjs tests/browsernet_client_tests.py tests/inputnet_start_tests.py
+ tests/ethernet_guest_probe.asm tests/ethernet_crossplay_tests.py tests/browsernet_serial_echo.asm tests/browsernet_serial_probe.asm tests/rollbacknet_guest_probe.asm tests/browserhost_tests.mjs tests/browsernet_client_tests.py tests/inputnet_start_tests.py
 SUBDIRS = src include
 
 if MACOSX

@@ -200,6 +200,8 @@ const offscreen = canvas.transferControlToOffscreen();
 worker.postMessage({ type: 'init', canvas: offscreen }, [offscreen]);
 
 let exportResolve = null;
+let storageNext=0; const storagePending=new Map();
+function storage(method,...args){const id=++storageNext;return new Promise((resolve,reject)=>{storagePending.set(id,{resolve,reject});worker.postMessage({type:"storage",id,method,args});});}
 let statsResolve = null;
 /* dosboxStats() in the console reports recompiler activity */
 window.dosboxStats = () => new Promise(res => { statsResolve = res; worker.postMessage({ type: 'stats' }); });
@@ -241,6 +243,7 @@ worker.onmessage = (e) => {
       break;
     case 'audioinfo': audioInit(m.freq); break;
     case 'audio': audioEnqueue(m.buf); break;
+    case 'storage-result': {const p=storagePending.get(m.id);if(p){storagePending.delete(m.id);m.error?p.reject(new Error(m.error)):p.resolve(m.value);}break;}
     case 'exported': if (exportResolve) { exportResolve(m.files); exportResolve = null; } break;
     case 'stats': if (statsResolve) { statsResolve(m); statsResolve = null; } break;
   }
@@ -399,10 +402,24 @@ for (let i = 1; i <= 9; i++) KEYCODES['Numpad' + i] = 88 + i;
  * the key held down forever - in a game that reads held keys this looks like
  * the character walking into a wall and getting stuck. Track what is down and
  * release it whenever this page stops receiving events. */
+let mouseOptions={},mouseSpeed=1;
+function applyDisplay(display={}) {
+  mouseOptions=display.def?.mouse||{};
+  if(/^\d+\/\d+$/.test(display.aspectRatio||'')){canvas.style.aspectRatio=display.aspectRatio;canvas.style.objectFit='fill';}
+  if(display.mouseSpeedSlider){const slider=document.createElement('input');slider.type='range';slider.min='0.1';slider.max='5';slider.step='0.1';slider.value='1';slider.title='Mouse speed';slider.style.cssText='position:fixed;right:5px;top:20%;z-index:10;writing-mode:vertical-lr';slider.oninput=()=>{mouseSpeed=Number(slider.value);};document.body.append(slider);}
+}
+const legacyCodes={13:40,27:41,8:42,9:43,32:44,37:80,38:82,39:79,40:81,16:225,17:224,18:226,20:57,33:75,34:78,35:77,36:74,45:73,46:76,186:51,187:46,188:54,189:45,190:55,191:56,192:53,219:47,220:49,221:48,222:52};
+function runtimeInput(kind,a,b){
+  if(!started)return;
+  if(kind==='keycode'){const code=a>=65&&a<=90?a-61:a>=49&&a<=57?a-19:a===48?39:a>=112&&a<=123?a-54:legacyCodes[a];if(code!==undefined){if(b)keysDown.add(code);else keysDown.delete(code);worker.postMessage({type:'key',code,down:!!b});}}
+  else if(kind==='button'&&Number.isInteger(a)&&a>=0&&a<3)worker.postMessage({type:'mousebtn',btn:a,down:!!b,x:0,y:0});
+  else if(kind==='motion'&&Number.isFinite(a)&&Number.isFinite(b))worker.postMessage({type:'mousemove',x:0,y:0,xrel:a,yrel:b});
+}
 const keysDown = new Set();
 function onKey(e, down) {
   if (!started) return;
-  const code = KEYCODES[e.code];
+  if(e.altKey&&e.code==='Enter'){e.preventDefault();if(down)void canvas.requestFullscreen();return;}
+  const code = e.altKey&&e.code==='Backspace'?41:KEYCODES[e.code];
   if (code === undefined) return;
   e.preventDefault();
   if (down) keysDown.add(code); else keysDown.delete(code);
@@ -427,12 +444,15 @@ function canvasCoords(e) {
 const offscreenSize = { w: 640, h: 400 };
 canvas.addEventListener('mousemove', e => {
   if (!started) return;
-  const c = canvasCoords(e);
-  worker.postMessage({ type: 'mousemove', x: c.x, y: c.y, xrel: e.movementX, yrel: e.movementY });
+  if(mouseOptions.mode==='disabled')return;
+  const c = canvasCoords(e),scale=mouseSpeed*(mouseOptions.mouseRelativeMotionMultiplier||1);
+  worker.postMessage({ type: 'mousemove', x: c.x, y: c.y, xrel: e.movementX*scale, yrel: e.movementY*scale });
 });
 canvas.addEventListener('mousedown', e => {
   if (!started) return;
+  if(mouseOptions.mode==='disabled')return;
   canvas.focus();
+  if(mouseOptions.holdKey)runtimeInput('keycode',mouseOptions.holdKey,true);
   const c = canvasCoords(e);
   worker.postMessage({ type: 'mousebtn', btn: e.button, down: true, x: c.x, y: c.y });
 });
@@ -440,7 +460,15 @@ canvas.addEventListener('mouseup', e => {
   if (!started) return;
   const c = canvasCoords(e);
   worker.postMessage({ type: 'mousebtn', btn: e.button, down: false, x: c.x, y: c.y });
+  if(mouseOptions.holdKey)runtimeInput('keycode',mouseOptions.holdKey,false);
 });
+
+let touch=null;
+canvas.style.touchAction='none';
+canvas.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse'||!started||mouseOptions.mode==='disabled')return;canvas.setPointerCapture(e.pointerId);touch={x:e.clientX,y:e.clientY,start:performance.now(),distance:0};if(mouseOptions.holdKey)runtimeInput('keycode',mouseOptions.holdKey,true);if(mouseOptions.mode==='direct'){const c=canvasCoords(e);worker.postMessage({type:'mousemove',...c,xrel:0,yrel:0});runtimeInput('button',0,true);}});
+canvas.addEventListener('pointermove',e=>{if(!touch||e.pointerType==='mouse')return;const dx=e.clientX-touch.x,dy=e.clientY-touch.y;touch.distance+=Math.abs(dx)+Math.abs(dy);touch.x=e.clientX;touch.y=e.clientY;const c=canvasCoords(e),scale=mouseSpeed*(mouseOptions.mouseRelativeMotionMultiplier||1);worker.postMessage({type:'mousemove',...c,xrel:dx*scale,yrel:dy*scale});});
+function touchEnd(e){if(!touch||e.pointerType==='mouse')return;const tap=touch.distance<12&&performance.now()-touch.start<400;touch=null;if(mouseOptions.mode==='direct')runtimeInput('button',0,false);else if(tap&&mouseOptions.tapClick!==false){runtimeInput('button',0,true);setTimeout(()=>runtimeInput('button',0,false),30);}if(mouseOptions.holdKey)runtimeInput('keycode',mouseOptions.holdKey,false);}
+canvas.addEventListener('pointerup',touchEnd);canvas.addEventListener('pointercancel',touchEnd);
 
 /* ---- folder import (page side; files are transferred to the worker) ---- */
 async function collectDirHandle(handle, prefix, out, stats) {
@@ -487,8 +515,8 @@ async function startDOSBox(files,options={}) {
     }
     confText.readOnly = true;
     document.querySelectorAll('#netMode,#netRole,#netTransport,#netUrl,#netHash').forEach(el=>el.disabled=true);
-    const transfers = files ? files.map(f => f.data) : [];
-    worker.postMessage({type:'start',conf:options.conf??confText.value,mount:!!files,files,network:connection,commands:options.commands,env:{...(connection?.role==='join'?{NN_BROWSER_CLIENT:mode}:{}),...options.env}},transfers);
+    const transfers = files ? files.filter(f => f.data).map(f => f.data) : [];
+    worker.postMessage({type:'start',directories:options.directories,conf:options.conf??confText.value,mount:!!files,files,network:connection,commands:options.commands,env:{...(connection?.role==='join'?{NN_BROWSER_CLIENT:mode}:{}),...options.env}},transfers);
   } catch (error) {
     network?.close(); network = null; pendingNetwork = []; pendingNetworkBytes = 0; networkSocket = 0;
     started = false; pickBtn.disabled = false; startEmptyBtn.disabled = false;
@@ -504,24 +532,30 @@ window.dosboxNnRuntime={
   acceptOffer:description=>{if(!network?.acceptOffer)throw new Error('Direct WebRTC session is not running');return network.acceptOffer(description);},
   acceptAnswer:(peer,description)=>network.acceptAnswer(peer,description),
   disconnect:peer=>network?.disconnect(peer),
-  close:()=>{signalingSession?.close();network?.close();worker.terminate();},
+  close:()=>{started=false;signalingSession?.close();network?.close();worker.terminate();},
 };
 // Same-origin parent RPC used by NukemNet. Only this frame's parent may call it.
 const embedSession=new URL(location.href).searchParams.get('session');
-if(new URL(location.href).searchParams.get('embed')==='1'&&window.parent!==window&&/^[a-f0-9]{32}$/.test(embedSession||'')){
+const embedParent=window.parent!==window?window.parent:window.opener;
+if(new URL(location.href).searchParams.get('embed')==='1'&&embedParent&&/^[a-f0-9]{32}$/.test(embedSession||'')){
  const style=document.createElement('style');style.textContent='header,details,.note,.controls,#controls,#sidebar,#topbar{display:none!important} body{margin:0} canvas{max-width:100vw;max-height:100vh}';document.head.append(style);
- const reply=data=>window.parent.postMessage({protocol:'dosbox-nn-v1',session:embedSession,...data},location.origin);
+ const reply=data=>embedParent.postMessage({protocol:'dosbox-nn-v1',session:embedSession,...data},location.origin);
+ const actions=document.createElement('div');actions.style.cssText='position:fixed;top:2px;right:2px;z-index:20;opacity:.8';
+ for(const [label,event] of [['Save','save'],['Exit','stop']]){const b=document.createElement('button');b.textContent=label;b.onclick=()=>reply({event});actions.append(b);}document.body.append(actions);
+ window.addEventListener('beforeunload',event=>{if(started){event.preventDefault();event.returnValue='';}});
  const readyListener=event=>{if(event.data.type==='ready')reply({event:'ready'});if(event.data.type==='exited')reply({event:'exit'});if(event.data.type==='status'&&/^(Aborted:|Aborted\b|Start failed:)/.test(event.data.text||''))reply({event:'error',message:event.data.text});if(event.data.type==='critical')reply({event:'log',line:event.data.line});};
  worker.addEventListener('message',readyListener);worker.addEventListener('error',event=>reply({event:'error',message:event.message||'Emulator worker failed'}));
  window.addEventListener('message',async event=>{
-  const m=event.data;if(event.source!==window.parent||event.origin!==location.origin||m?.protocol!=='dosbox-nn-v1'||m.session!==embedSession||!Number.isSafeInteger(m.id))return;
+  const m=event.data;if(event.source!==embedParent||event.origin!==location.origin||m?.protocol!=='dosbox-nn-v1'||m.session!==embedSession||!Number.isSafeInteger(m.id))return;
   try{
    let value;switch(m.method){
-    case 'start': await window.dosboxNnRuntime.start(m.args[0]);break;
+    case 'start': applyDisplay(m.args[0].display); await window.dosboxNnRuntime.start(m.args[0]);break;
+    case 'input':runtimeInput(...m.args);break;
     case 'createOffer':value=await window.dosboxNnRuntime.createOffer();break;
     case 'acceptOffer':value=await window.dosboxNnRuntime.acceptOffer(m.args[0]);break;
     case 'acceptAnswer':await window.dosboxNnRuntime.acceptAnswer(m.args[0],m.args[1]);break;
     case 'disconnect':window.dosboxNnRuntime.disconnect(m.args[0]);break;
+    case 'storage':value=await storage(...m.args);break;
     case 'export':value=await new Promise(resolve=>{exportResolve=resolve;worker.postMessage({type:'export'});});break;
     case 'close':window.dosboxNnRuntime.close();break;
     default:throw new Error('Unsupported runtime method');

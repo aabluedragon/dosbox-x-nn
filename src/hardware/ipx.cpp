@@ -72,7 +72,7 @@ IPaddress ipxServConnIp;			// IPAddress for client connection to server
 UDPsocket ipxClientSocket;
 int UDPChannel;						// Channel used by UDP connection
 // Booted guests send full Ethernet IPX frames; keep the DOS API limit unchanged.
-uint8_t recvBuffer[1500];	// Incoming packet buffer
+uint8_t recvBuffer[2048];	// Incoming packet buffer
 
 static RealPt ipx_callback;
 
@@ -626,8 +626,36 @@ static void pingSend(void) {
 }
 
 void NE2K_IncomingIPX(const unsigned char *buf,unsigned int len);
+void NE2K_IncomingEthernet(const unsigned char *buf,unsigned int len);
+static bool guestEthernetEnabled() {
+    auto *section = static_cast<Section_prop*>(control->GetSection("ipx"));
+    return section && section->Get_bool("ethernet");
+}
+// Standard IPXNET routing carries a versioned full Ethernet frame. Registering
+// the NE2000 MAC keeps native UDP peers and WebRTC peers in the same LAN.
+bool EthernetSendOverIPX(const unsigned char *frame, unsigned int length) {
+    if (!incomingPacket.connected || !guestEthernetEnabled() || length < 14 || length > 1514) return false;
+    const unsigned type = (unsigned(frame[12]) << 8) | frame[13];
+    if (type != 0x0800 && type != 0x0806) return false;
+    unsigned char packet[1552] = {};
+    const unsigned size = length + 34;
+    packet[0] = packet[1] = 0xff; packet[2] = size >> 8; packet[3] = size & 0xff;
+    memcpy(packet + 10,frame,6); if (frame[0] & 1) memset(packet + 10,0xff,6);
+    memcpy(packet + 22,frame + 6,6);
+    packet[16]=packet[28]=0x4e; packet[17]=packet[29]=0x45;
+    memcpy(packet + 30,"NNE1",4);memcpy(packet + 34,frame,length);
+    UDPpacket out = {};out.channel=UDPChannel;out.data=packet;out.len=out.maxlen=size;
+    BrowserNet_UDPSend(ipxClientSocket,UDPChannel,&out);
+    return true;
+}
 
 static void receivePacket(uint8_t *buffer, int16_t bufSize) {
+    if (bufSize < 30) return;
+    if (buffer[16]==0x4e && buffer[17]==0x45 && buffer[28]==0x4e && buffer[29]==0x45 && bufSize>=34 && !memcmp(buffer+30,"NNE1",4)) {
+        if (guestEthernetEnabled() && bufSize>=48 && bufSize<=1548 && ((unsigned(buffer[2])<<8)|buffer[3])==unsigned(bufSize))
+            NE2K_IncomingEthernet(buffer+34,unsigned(bufSize)-34);
+        return;
+    }
 	ECBClass *useECB;
 	ECBClass *nextECB;
 	uint16_t *bufword = (uint16_t *)buffer;
