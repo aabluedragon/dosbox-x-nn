@@ -54,14 +54,14 @@ LINKFLAGS="-O3 -flto -msimd128 --profiling-funcs -sALLOW_TABLE_GROWTH $FLAGS \
              -s ERROR_ON_UNDEFINED_SYMBOLS=0"
 # Network snapshots can temporarily need more space than ordinary gameplay.
 # Include link settings in the fingerprint so heap changes take effect too.
-SIGNATURE="$FLAGS|$LINKFLAGS"
+SIGNATURE="$FLAGS|$LINKFLAGS|capture-v1"
 if [ ! -f Makefile ] || [ "$(cat .nn-build-flags 2>/dev/null || true)" != "$SIGNATURE" ]; then
     CC=emcc CXX=em++ LD=emcc LD_CXX=em++ AR=emar RANLIB=emranlib \
     CFLAGS="$FLAGS" CXXFLAGS="$FLAGS" \
     LDFLAGS="$LINKFLAGS" \
     "${top}/configure" --host=x86_64-linux --enable-dynrec --disable-dynamic-x86 \
         --disable-fpu-x86 --enable-sdl2 \
-        --with-sdl-prefix="${EMSDK}/upstream/emscripten/system" --disable-screenshots \
+        --with-sdl-prefix="${EMSDK}/upstream/emscripten/system" --enable-screenshots \
         --disable-opengl --disable-mt32 --enable-emscripten --enable-force-menu-sdldraw \
         --disable-x11 --disable-avcodec --disable-libslirp --disable-libfluidsynth \
         --disable-freetype --disable-gamelink

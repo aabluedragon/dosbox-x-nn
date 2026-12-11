@@ -6,7 +6,11 @@ This fork is the DOSBox-X that [NukemNet](https://nukemnet.com) downloads automa
   `--output`, `--max-size`, `--max-time` and `--quality` configure AVI capture.
   `--hls-type standard|short|ll` creates H.264/AAC HLS, including CMAF partial
   segments for LL-HLS, on the host filesystem or through HTTP/HTTPS PUT with
-  `--auth user:password`. HLS requires FFmpeg; uploads also require curl. See
+  `--auth user:password` and repeatable `--header "Key: Value"` options.
+  `--hide-commands` masks outgoing DOS text screens; `CAPTURE HIDE-COMMANDS
+  ON|OFF` changes it during a stream. Native HLS requires FFmpeg; native uploads
+  also require curl. The WASM frontend has browser H.264/AAC encoding and the
+  same privacy toggle, with no external helper. See [web/HLS.md](../web/HLS.md) and
   [README.video](../README.video) for syntax, dependencies and origin requirements.
 
 - Full Ethernet IPX frames (1,500 bytes) in the IPX client and server, so Windows 95 guests can play

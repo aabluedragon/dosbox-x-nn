@@ -393,6 +393,7 @@ static struct {
 } capture;
 
 static CaptureVideoOptions command_video;
+void CAPTURE_SetHideCommands(bool hide) { command_video.hide_commands = hide; }
 static bool command_video_active = false, command_video_rotating = false;
 static bool command_video_size_exhausted = false;
 static bool command_video_old_native = false, command_video_old_export = false;
@@ -424,6 +425,7 @@ bool CAPTURE_CommandStart(const CaptureVideoOptions &options, std::string &error
     if (NN_Lockdown() || control->SecureMode()) { error = "Video capture commands are disabled in secure/locked-down mode."; return false; }
     if (CaptureState & CAPTURE_VIDEO) { error = "Video capture is already running. Use CAPTURE STOP first."; return false; }
     if (options.quality > 100 || !std::isfinite(options.max_seconds) || options.max_seconds < 0) { error = "Invalid capture limits or quality."; return false; }
+    if (options.hide_commands && !options.hls) { error = "--hide-commands requires HLS output."; return false; }
     if (options.hls_type != "standard" && options.hls_type != "short" && options.hls_type != "ll") { error = "HLS type must be standard, short or ll."; return false; }
     const bool remote_output = options.output.compare(0, 7, "http://") == 0 || options.output.compare(0, 8, "https://") == 0;
     if (options.hls && options.output.find("://") != std::string::npos && !remote_output) { error = "HLS uploads support only HTTP and HTTPS."; return false; }
@@ -469,7 +471,7 @@ std::string CAPTURE_CommandStatus() {
     CAPTURE_CommandPoll();
     if (CaptureState & CAPTURE_VIDEO) {
         char time[64]; snprintf(time, sizeof(time), " (%.2f seconds).", command_video_seconds);
-        return command_video_active ? "Recording " + (command_video.hls ? "HLS/" + command_video.hls_type : std::string("AVI")) + time : "Recording (started from menu/hotkey).";
+        return command_video_active ? "Recording " + (command_video.hls ? "HLS/" + command_video.hls_type : std::string("AVI")) + time + (command_video.hide_commands ? " DOS text screens hidden." : "") : "Recording (started from menu/hotkey).";
     }
     return command_video_last_status;
 }
@@ -840,7 +842,8 @@ void CAPTURE_VideoEvent(bool pressed) {
 	}
 
 	pathvid = "";
-	mainMenu.get_item("mapper_video").check(!!(CaptureState & CAPTURE_VIDEO)).refresh_item(mainMenu);
+	if (mainMenu.item_exists("mapper_video"))
+		mainMenu.get_item("mapper_video").check(!!(CaptureState & CAPTURE_VIDEO)).refresh_item(mainMenu);
 }
 #endif
 
@@ -1140,7 +1143,9 @@ skip_shot:
             if (!command_video_stop_reason.empty()) return;
             if (fps > 0) command_video_seconds += 1.0 / fps;
             if (command_video.hls) {
-                if (!CAPTURE_HLSImage((unsigned)countWidth, (unsigned)(height / ((flags & CAPTURE_FLAG_DBLH) ? 2 : 1)), (unsigned)bpp, (unsigned)pitch, (unsigned)flags, fps, data, pal, GFX_GetBShift())) {
+                const bool private_frame = command_video.hide_commands &&
+                    (vga.mode == M_TEXT || vga.mode == M_HERC_TEXT || vga.mode == M_TANDY_TEXT || IS_PC98_ARCH);
+                if (!CAPTURE_HLSImage((unsigned)countWidth, (unsigned)(height / ((flags & CAPTURE_FLAG_DBLH) ? 2 : 1)), (unsigned)bpp, (unsigned)pitch, (unsigned)flags, fps, data, pal, GFX_GetBShift(), private_frame)) {
                     command_video_stop_reason = CAPTURE_HLSError();
                     if (command_video_stop_reason.empty()) command_video_stop_reason = "HLS frame capture failed.";
                 }

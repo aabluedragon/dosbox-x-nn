@@ -10128,18 +10128,21 @@ static void WEBNET_ProgramStart(Program **make) { *make = new WEBNET; }
 
 class CAPTURE : public Program {
     void help() {
-        WriteOut("CAPTURE START [options] | STOP | STATUS\n"
+        WriteOut("CAPTURE START [options] | STOP | STATUS | HIDE-COMMANDS ON|OFF\n"
                  "  --output PATH     Host AVI file, HLS directory or .m3u8 path/URL\n"
                  "  --max-size N      Maximum file/object bytes (K/M/G = powers of 1024)\n"
                  "  --max-time SEC    Stop after SEC seconds of recorded video\n"
                  "  --quality 1..100  AVI lossless compression effort / HLS image quality\n"
-                 "  --hls             Encode H.264/AAC HLS (requires FFmpeg)\n"
+                 "  --hls             Encode H.264/AAC HLS\n"
                  "  --hls-type TYPE   standard (6s), short (1s), ll (2s + 0.2s parts)\n"
-                 "  --auth USER:PASS  HTTP/HTTPS Basic authentication (requires curl)\n"
+                 "  --auth USER:PASS  HTTP/HTTPS Basic authentication\n"
                  "  --header \"K: V\"  HTTP upload header; repeat for multiple headers\n"
+                 "  --hide-commands   Mask DOS text screens in the HLS stream\n"
+                 "  --show-commands   Include DOS text screens (default)\n"
                  "  --ffmpeg PATH     FFmpeg executable (default: ffmpeg)\n"
                  "  --curl PATH       Upload helper executable (default: curl)\n"
-                 "Paths refer to the host filesystem, not mounted DOS drives.\n"
+                 "Output uses the host filesystem (native) or browser storage (WASM).\n"
+                 "Native HLS requires FFmpeg; native uploads also require curl.\n"
                  "HLS URLs receive HTTP PUT uploads. LL-HLS serving needs an appropriate\n"
                  "origin/player. AVI output stays lossless at every quality setting.\n");
     }
@@ -10152,6 +10155,13 @@ public:
         if (!cmd->FindCommand(1, action) || action == "/?" || action == "--help") { help(); return; }
         for (auto &c : action) c = (char)toupper((unsigned char)c);
         std::string error;
+        if (action == "HIDE-COMMANDS" && cmd->GetCount() == 2) {
+            std::string value; cmd->FindCommand(2, value);
+            for (auto &c : value) c = (char)toupper((unsigned char)c);
+            if (value != "ON" && value != "OFF") { WriteOut("CAPTURE: expected ON or OFF.\n"); exit_status = 1; return; }
+            CAPTURE_SetHideCommands(value == "ON");
+            WriteOut("HLS DOS text screen privacy %s.\n", value.c_str()); return;
+        }
         if (action == "STATUS" && cmd->GetCount() == 1) { WriteOut("%s\n", CAPTURE_CommandStatus().c_str()); return; }
         if (action == "STOP" && cmd->GetCount() == 1) {
             if (!CAPTURE_CommandStop(error)) { WriteOut("CAPTURE: %s\n", error.c_str()); exit_status = 1; }
@@ -10165,6 +10175,7 @@ public:
             cmd->FindCommand(i, key);
             for (auto &c : key) c = (char)tolower((unsigned char)c);
             if (key == "--hls") { options.hls = true; continue; }
+            if (key == "--hide-commands" || key == "--show-commands") { options.hide_commands = key == "--hide-commands"; continue; }
             if (key != "--output" && key != "--max-size" && key != "--max-time" && key != "--quality" && key != "--hls-type" && key != "--auth" && key != "--header" && key != "--ffmpeg" && key != "--curl") { error = "Unknown option; use CAPTURE /? for help."; break; }
             if (!cmd->FindCommand(++i, value) || value.empty()) { error = "Missing option value."; break; }
             if (key == "--output") options.output = value;

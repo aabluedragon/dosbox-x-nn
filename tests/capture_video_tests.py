@@ -165,6 +165,24 @@ int 21h
             self.assertIn("CAPTURE:", self.log(name + ".TXT"))
         self.assertIn("Stopped", self.log("END.TXT"))
 
+    def test_hls_privacy_masks_text_without_hiding_graphics(self):
+        # BIOS wait in the current text mode gives capture real prompt frames.
+        textwait = bytes.fromhex("b80086b90100ba a086 cd15 b8004ccd21")
+        (self.drive / "TEXTWAIT.COM").write_bytes(textwait)
+        for hide in [False, True]:
+            target = self.root / ("private" if hide else "visible") / "index.m3u8"
+            privacy = " --hide-commands" if hide else " --show-commands"
+            self.dos([f'capture start --hls-type short --output "{target}"{privacy}',
+                      "echo PRIVACY-SENTINEL-MOUNT-PATH", "TEXTWAIT.COM", "WAIT.COM", "capture stop"])
+            pixels = run(["ffmpeg", "-v", "error", "-i", target, "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]).stdout
+            self.assertTrue(pixels)
+            if hide:
+                self.assertLess(sum(pixels) / len(pixels), 2)
+            else:
+                self.assertGreater(sum(pixels) / len(pixels), 2)
+            all_pixels = run(["ffmpeg", "-v", "error", "-i", target, "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]).stdout
+            self.assertGreater(max(all_pixels), 100, "graphics must remain visible")
+
     def test_hls_from_dos_command_and_automatic_stop(self):
         path = self.root / "dos-hls/index.m3u8"
         self.dos([f'capture start --hls-type ll --output "{path}" --max-time 0.7 > START.TXT',

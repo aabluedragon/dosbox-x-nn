@@ -1,4 +1,5 @@
 importScripts('guest-files.js');
+importScripts('capture-bridge.js');
 let guestFiles, guestExited = false;
 /* DOSBox-X-NN worker host: the emulator runs entirely in this
  * worker; the page thread owns input capture, audio playback and displays the
@@ -29,6 +30,7 @@ var Module = {
   onAbort: w => postMessage({ type: 'status', text: 'Aborted: ' + w }),
   onRuntimeInitialized() { postMessage({ type: 'ready' }); },
 };
+Module.nnHls = createHlsBridge(Module);
 
 function fsMkdirs(path) {
   const parts = path.split('/').filter(Boolean);
@@ -91,6 +93,7 @@ function startAudioPump(silent = false) {
       for (let burst = 0; burst < 4 && avail > 0; burst++) {
         const n = Math.min(avail, 4096);
         Module._EMWORKER_PullAudio(audioPtr, n);
+        if (Module.nnHls.active) Module.nnHls.audio(new Int16Array(heap.buffer, audioPtr, n * 2), freq);
         if (!silent) {
           const copy = new Int16Array(new Int16Array(heap.buffer, audioPtr, n * 2));
           postMessage({ type: 'audio', buf: copy.buffer }, [copy.buffer]);
@@ -118,6 +121,27 @@ function exportTree(path, out) {
 onmessage = (e) => {
   const m = e.data;
   switch (m.type) {
+    case 'capture': {
+      try {
+        let value;
+        if(m.action==='start'){
+          const o=m.options||{},values=[o.output||'hls/index.m3u8',o.type||'standard',o.auth||'',(o.headers||[]).join('\n')];
+          if(values.some(v=>typeof v!=='string'||v.includes('\0')))throw Error('Invalid HLS option.');
+          const bytes=values.map(v=>new TextEncoder().encode(v+'\0'));
+          if(bytes.reduce((n,b)=>n+b.length,0)>65536)throw Error('HLS options are too long.');
+          const heap=Module.HEAPU8||HEAPU8,base=Module._BROWSER_NET_Buffer(),pointers=[];let pos=base;
+          for(const b of bytes){pointers.push(pos);heap.set(b,pos);pos+=b.length;}
+          Module.nnHls.directory=m.directory||null;
+          if(!Module._EMWORKER_CaptureStart(...pointers,o.quality||0,o.maxBytes||0,o.maxSeconds||0,o.hideCommands?1:0))throw Error('HLS could not start. Check options and stop any existing capture.');
+          value=true;
+        }else if(m.action==='stop')value=!!Module._EMWORKER_CaptureStop();
+        else if(m.action==='privacy'){Module._EMWORKER_CapturePrivacy(m.hide?1:0);value=true;}
+        else if(m.action==='status')value=UTF8ToString(Module._EMWORKER_CaptureStatus());
+        else throw Error('Unsupported capture action');
+        postMessage({type:'capture-result',id:m.id,value});
+      }catch{postMessage({type:'capture-result',id:m.id,error:'Capture request failed. Check options, encoder state and build support.'});}
+      break;
+    }
     case 'init':
       Module.canvas = m.canvas; /* OffscreenCanvas transferred from the page */
       /* frame-pacing probe: record when the emulator actually presents a frame */

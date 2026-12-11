@@ -47,9 +47,9 @@ dosbox_x_LDADD += os2res.res
 	
 endif
 
-if !EMSCRIPTEN
+# Browser HLS uses the capture command path too. Keep AVI/RIFF references
+# resolved when screenshot/video capture is enabled in the WASM build.
 dosbox_x_LDADD += aviwriter/libaviwriter.a
-endif
 
 if C_GAMELINK
 if !EMSCRIPTEN

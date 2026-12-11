@@ -50,6 +50,14 @@ with "Sync changes back to disk"; other browsers: read-only directory upload).
 The config panel is written into the emulator as `dosbox-x.conf` at launch.
 Keep fixed `cycles=` — `cycles=max` mis-calibrates badly under browser timing.
 
+## HLS streaming and command privacy
+
+The standalone web frontend's **HLS streaming** panel and the embedded runtime's
+**Stream** button support Standard, short-segment and LL-HLS output, optional
+upload headers and Basic authentication. **Hide DOS commands** masks outgoing
+DOS text screens while the local display stays visible. See [HLS.md](HLS.md) for
+browser output, CORS, privacy behavior and the capture API.
+
 ## Multiplayer on the existing UDP port
 
 Build the native companion transport library, then build DOSBox-X normally:

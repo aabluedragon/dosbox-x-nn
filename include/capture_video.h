@@ -12,6 +12,7 @@ struct CaptureVideoOptions {
     double max_seconds = 0;
     unsigned quality = 0; // 0 = codec default; otherwise 1..100
     bool hls = false;
+    bool hide_commands = false; // Mask DOS text screens in the outgoing capture only
     std::string hls_type = "standard";
     std::string auth; // HTTP Basic username:password, never included in status/logs
     std::vector<std::string> headers; // Repeatable HTTP headers, also kept out of logs
@@ -22,6 +23,7 @@ struct CaptureVideoOptions {
 bool CAPTURE_CommandStart(const CaptureVideoOptions &options, std::string &error);
 bool CAPTURE_CommandStop(std::string &error);
 std::string CAPTURE_CommandStatus();
+void CAPTURE_SetHideCommands(bool hide);
 
 // The HLS encoder runs outside the emulation thread. These functions copy
 // bounded input; backpressure stops capture instead of growing memory forever.
@@ -30,7 +32,7 @@ void CAPTURE_HLSStop();
 bool CAPTURE_HLSImage(unsigned width, unsigned height, unsigned bpp,
                       unsigned pitch, unsigned flags, double fps,
                       const uint8_t *data, const uint8_t *palette,
-                      unsigned blue_shift = 0);
+                      unsigned blue_shift = 0, bool private_frame = false);
 void CAPTURE_HLSAudio(unsigned rate, unsigned samples, const int16_t *data);
 std::string CAPTURE_HLSError();
 

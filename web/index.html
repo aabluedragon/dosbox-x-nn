@@ -65,6 +65,17 @@
  <p id="signalStatus"></p>
 </div>
 </details>
+<details style="padding:0 16px 8px" id="capturePanel">
+  <summary>HLS streaming</summary>
+  <p><label>Output URL or browser directory <input id="captureOutput" size="48" value="hls/index.m3u8" autocomplete="off" spellcheck="false"></label></p>
+  <p><label>HLS type <select id="captureType"><option value="standard">Standard HLS (6 seconds)</option><option value="short">Short-segment HLS (1 second)</option><option value="ll">Low-Latency HLS (0.2-second parts)</option></select></label></p>
+  <p><label><input id="captureHide" type="checkbox"> Hide DOS commands (mask DOS text screens in the stream)</label><br>
+    The local display stays visible. Text-based games are also masked while this is enabled.</p>
+  <p><label>Optional upload headers, one Key: Value per line<br><textarea id="captureHeaders" rows="3" cols="55" autocomplete="off" spellcheck="false" placeholder="Authorization: Bearer …"></textarea></label></p>
+  <p><label>Optional Basic authentication <input id="captureAuth" type="password" autocomplete="off" placeholder="username:password"></label></p>
+  <p><button id="captureStart" disabled>Start HLS</button> <button id="captureStop" disabled>Stop HLS</button> <button id="captureFolder">Choose output folder</button></p>
+  <p id="captureStatus" role="status">Start the emulator first. Local output uses browser storage unless a folder is selected. HTTP uploads require a PUT endpoint with CORS permission.</p>
+</details>
 <div id="stage"><canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas></div>
 <div id="syncProgress" hidden role="status" aria-live="polite"><span id="syncHeading"></span><progress id="syncBar" max="100"></progress><span id="syncDetail"></span></div>
 <div class="note">
@@ -203,6 +214,52 @@ async function startBrowserHost(mode,port,hosting=true){
 }
 window.addEventListener('pagehide',()=>{signalingSession?.close();network?.close();});
 const worker = new Worker('worker.js');
+let captureNext=0,captureDirectory=null;
+const capturePending=new Map();
+function captureRequest(action,options){
+  if(!started)return Promise.reject(new Error('Start the emulator first.'));
+  const id=++captureNext;
+  return new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>{capturePending.delete(id);reject(new Error('Capture request timed out.'));},15000);
+    capturePending.set(id,{resolve,reject,timer});
+    worker.postMessage({type:'capture',id,action,options,hide:options?.hideCommands,directory:captureDirectory});
+  });
+}
+async function stopHls(){
+  let finish,timer;
+  const finalized=new Promise(resolve=>{
+    finish=({data:m})=>{if(m.type==='capture-state'&&['stopped','error'].includes(m.state))resolve(m.state==='error'?m.message:null);};
+    worker.addEventListener('message',finish);
+    timer=setTimeout(()=>resolve('HLS finalization timed out.'),30000);
+  });
+  try{
+    if(!await captureRequest('stop'))return false;
+    const error=await finalized;if(error)throw new Error(error);return true;
+  }finally{clearTimeout(timer);worker.removeEventListener('message',finish);}
+}
+const captureStatus=document.getElementById('captureStatus');
+worker.addEventListener('message',({data:m})=>{
+  if(m.type==='capture-result'){
+    const p=capturePending.get(m.id);if(p){clearTimeout(p.timer);capturePending.delete(m.id);m.error?p.reject(new Error(m.error)):p.resolve(m.value);}
+  }else if(m.type==='capture-state'){
+    captureStatus.textContent=m.message;
+    document.getElementById('captureStart').disabled=!['stopped','error'].includes(m.state);
+    document.getElementById('captureStop').disabled=!['starting','recording'].includes(m.state);
+    if(m.state==='starting')captureRequest('status').then(status=>document.getElementById('captureHide').checked=status.includes('DOS text screens hidden')).catch(()=>{});
+  }else if(m.type==='started')document.getElementById('captureStart').disabled=false;
+});
+document.getElementById('captureStart').onclick=async()=>{
+  try{
+    await captureRequest('start',{output:document.getElementById('captureOutput').value,type:document.getElementById('captureType').value,
+      headers:document.getElementById('captureHeaders').value.split('\n').filter(Boolean),auth:document.getElementById('captureAuth').value,hideCommands:document.getElementById('captureHide').checked});
+  }catch(e){captureStatus.textContent=e.message;}
+};
+document.getElementById('captureStop').onclick=()=>stopHls().catch(e=>captureStatus.textContent=e.message);
+document.getElementById('captureHide').onchange=event=>{if(started)captureRequest('privacy',{hideCommands:event.target.checked}).catch(e=>captureStatus.textContent=e.message);};
+document.getElementById('captureFolder').onclick=async()=>{
+  try{captureDirectory=await showDirectoryPicker({mode:'readwrite'});captureStatus.textContent='Selected output folder. HLS files will be saved here.';}
+  catch(e){if(e.name!=='AbortError')captureStatus.textContent='Folder selection is unavailable; use browser storage or an upload URL.';}
+};
 const offscreen = canvas.transferControlToOffscreen();
 worker.postMessage({ type: 'init', canvas: offscreen }, [offscreen]);
 
@@ -546,6 +603,10 @@ async function startDOSBox(files,options={}) {
 // Embedders use the same runtime and WebRTC implementation as the standalone UI.
 // Calls never evaluate received code or execute host shell commands.
 window.dosboxNnRuntime={
+  captureStart:options=>captureRequest('start',options),
+  captureStop:()=>stopHls(),
+  captureStatus:()=>captureRequest('status'),
+  captureHideCommands:hide=>captureRequest('privacy',{hideCommands:!!hide}),
   start:async options=>{await startDOSBox(options.files??null,options);if(options.connection&&!options.connection.local&&!network)throw new Error(statusEl.textContent);},
   createOffer:()=>{if(!network?.createOffer)throw new Error('Direct WebRTC session is not running');return network.createOffer();},
   acceptOffer:description=>{if(!network?.acceptOffer)throw new Error('Direct WebRTC session is not running');return network.acceptOffer(description);},
@@ -563,6 +624,16 @@ if(new URL(location.href).searchParams.get('embed')==='1'&&embedParent&&/^[a-f0-
  const reply=data=>embedParent.postMessage({protocol:'dosbox-nn-v1',session:embedSession,...data},location.origin);
  const actions=document.createElement('div');actions.style.cssText='position:fixed;top:2px;right:2px;z-index:20;opacity:.8';
  for(const [label,event] of [['Save','save'],['Exit','stop']]){const b=document.createElement('button');b.textContent=label;b.onclick=()=>reply({event});actions.append(b);}document.body.append(actions);
+ const streamButton=document.createElement('button');streamButton.textContent='Stream';
+ let streamPanelOpen=false;
+ streamButton.onclick=()=>{
+  streamPanelOpen=!streamPanelOpen;
+  const panel=document.getElementById('capturePanel');panel.open=streamPanelOpen;
+  panel.style.cssText='position:fixed;top:48px;right:8px;z-index:25;background:#181818;border:1px solid #555;max-width:90vw;max-height:80vh;overflow:auto;padding:16px';
+  panel.style.setProperty('display',streamPanelOpen?'block':'none','important');
+  streamButton.textContent=streamPanelOpen?'Close stream settings':'Stream';
+ };
+ actions.prepend(streamButton);
  window.addEventListener('beforeunload',event=>{if(started){event.preventDefault();event.returnValue='';}});
  const readyListener=event=>{if(event.data.type==='ready')reply({event:'ready'});if(event.data.type==='exited')reply({event:'exit'});if(event.data.type==='status'&&/^(Aborted:|Aborted\b|Start failed:)/.test(event.data.text||''))reply({event:'error',message:event.data.text});if(event.data.type==='critical')reply({event:'log',line:event.data.line});};
  worker.addEventListener('message',readyListener);worker.addEventListener('error',event=>reply({event:'error',message:event.message||'Emulator worker failed'}));
@@ -579,6 +650,10 @@ if(new URL(location.href).searchParams.get('embed')==='1'&&embedParent&&/^[a-f0-
     case 'networkReceive':if(!localNetwork)throw new Error('Local network is not enabled');window.dosboxNnRuntime.networkReceive(...m.args);break;
     case 'networkSend':if(!localNetwork?.forwardPort)throw new Error('Forwarding is not enabled');value=window.dosboxNnRuntime.networkSend(...m.args);break;
     case 'storage':value=await storage(...m.args);break;
+    case 'captureStart':value=await window.dosboxNnRuntime.captureStart(m.args[0]);break;
+    case 'captureStop':value=await window.dosboxNnRuntime.captureStop();break;
+    case 'captureStatus':value=await window.dosboxNnRuntime.captureStatus();break;
+    case 'captureHideCommands':value=await window.dosboxNnRuntime.captureHideCommands(m.args[0]);break;
     case 'export':value=await new Promise(resolve=>{exportResolve=resolve;worker.postMessage({type:'export'});});break;
     case 'close':window.dosboxNnRuntime.close();break;
     default:throw new Error('Unsupported runtime method');

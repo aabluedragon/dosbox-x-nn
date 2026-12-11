@@ -6,6 +6,55 @@
 #include "capture_video.h"
 #include "config.h"
 
+#include <cmath>
+#if defined(C_EMSCRIPTEN)
+#include <emscripten.h>
+#include <cstdlib>
+
+EM_JS(int, web_hls_start, (const char *output, const char *type, const char *auth, const char *headers, unsigned quality, double max_bytes, double max_seconds), {
+    if (!Module.nnHls) return 0;
+    return Module.nnHls.start({output:UTF8ToString(output),type:UTF8ToString(type),auth:UTF8ToString(auth),headers:UTF8ToString(headers).split('\n').filter(Boolean),quality,maxBytes:max_bytes,maxSeconds:max_seconds}) ? 1 : 0;
+});
+EM_JS(void, web_hls_stop, (), { Module.nnHls?.stop(); });
+EM_JS(char *, web_hls_error, (), { return stringToNewUTF8(Module.nnHls?.error || ''); });
+EM_JS(int, web_hls_image, (unsigned w,unsigned h,unsigned bpp,unsigned pitch,unsigned flags,double fps,const uint8_t *data,const uint8_t *pal,unsigned blue,int hidden), {
+    return Module.nnHls?.image(w,h,bpp,pitch,flags,fps,data,pal,blue,!!hidden) ? 1 : 0;
+});
+
+bool CAPTURE_HLSStart(const CaptureVideoOptions &options, std::string &error) {
+    std::string headers;
+    for (const auto &header : options.headers) {
+        if (header.find_first_of("\r\n") != std::string::npos) { error="Invalid HTTP header."; return false; }
+        if (!headers.empty()) headers+='\n'; headers+=header;
+    }
+    if (!web_hls_start(options.output.c_str(),options.hls_type.c_str(),options.auth.c_str(),headers.c_str(),options.quality,double(options.max_bytes),options.max_seconds)) {
+        error="Browser HLS could not start. Stop the previous stream first."; return false;
+    }
+    return true;
+}
+void CAPTURE_HLSStop() { web_hls_stop(); }
+bool CAPTURE_HLSImage(unsigned w,unsigned h,unsigned bpp,unsigned pitch,unsigned flags,double fps,const uint8_t *data,const uint8_t *pal,unsigned blue,bool hidden) {
+    return web_hls_image(w,h,bpp,pitch,flags,fps,data,pal,blue,hidden)!=0;
+}
+// PCM is copied by the existing browser mixer pump, independent of local playback.
+void CAPTURE_HLSAudio(unsigned,unsigned,const int16_t *) {}
+std::string CAPTURE_HLSError() { char *p=web_hls_error();std::string error(p);std::free(p);return error; }
+
+extern "C" {
+EMSCRIPTEN_KEEPALIVE int EMWORKER_CaptureStart(const char *output,const char *type,const char *auth,const char *headers,unsigned quality,double max_bytes,double max_seconds,int hide) {
+    CaptureVideoOptions options;options.hls=true;options.output=output;options.hls_type=type;options.auth=auth;
+    options.quality=quality;options.hide_commands=hide!=0;
+    if(!std::isfinite(max_bytes)||max_bytes<0||max_bytes>9007199254740991.0)return 0;
+    options.max_bytes=uint64_t(max_bytes);options.max_seconds=max_seconds;
+    std::string lines(headers);size_t pos=0;
+    while(pos<lines.size()){auto end=lines.find('\n',pos);options.headers.push_back(lines.substr(pos,end-pos));if(end==std::string::npos)break;pos=end+1;}
+    std::string error;return CAPTURE_CommandStart(options,error)?1:0;
+}
+EMSCRIPTEN_KEEPALIVE int EMWORKER_CaptureStop() { std::string error;return CAPTURE_CommandStop(error)?1:0; }
+EMSCRIPTEN_KEEPALIVE void EMWORKER_CapturePrivacy(int hide) { CAPTURE_SetHideCommands(hide!=0); }
+EMSCRIPTEN_KEEPALIVE const char *EMWORKER_CaptureStatus() { static std::string status;status=CAPTURE_CommandStatus();return status.c_str(); }
+}
+#else
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -498,7 +547,7 @@ public:
         init_name = prefix + "-init.mp4";
         return true;
     }
-    bool image(unsigned w, unsigned h, unsigned bpp, unsigned pitch, unsigned flags, double rate, const uint8_t *data, const uint8_t *pal, unsigned blue_shift) {
+    bool image(unsigned w, unsigned h, unsigned bpp, unsigned pitch, unsigned flags, double rate, const uint8_t *data, const uint8_t *pal, unsigned blue_shift, bool hidden) {
         if (failed || rate <= 0 || w == 0 || h == 0 || w > 4096 || h > 4096) return false;
         if (bpp != 8 && bpp != 15 && bpp != 16 && bpp != 32) { fail("Unsupported HLS source pixel format."); return false; }
         if (!width) {
@@ -557,7 +606,8 @@ public:
                 for (unsigned x = 0; x < width; ++x) {
                     const unsigned sx = (unsigned)(uint64_t(x) * w / width);
                     uint8_t r, g, b;
-                    if (bpp == 8) { const uint8_t *p = pal + 4 * row[sx]; r = p[0]; g = p[1]; b = p[2]; }
+                    if (hidden) { r = g = b = 0; }
+                    else if (bpp == 8) { const uint8_t *p = pal + 4 * row[sx]; r = p[0]; g = p[1]; b = p[2]; }
                     else if (bpp == 15 || bpp == 16) {
                         uint16_t p; memcpy(&p, row + sx * 2, 2);
                         b = uint8_t((p & 31) * 255 / 31);
@@ -607,8 +657,10 @@ bool CAPTURE_HLSStart(const CaptureVideoOptions &options, std::string &error) {
     return true;
 }
 void CAPTURE_HLSStop() { if (hls) { hls->stop(); last_error = hls->getError(); hls.reset(); } }
-bool CAPTURE_HLSImage(unsigned w, unsigned h, unsigned bpp, unsigned pitch, unsigned flags, double fps, const uint8_t *data, const uint8_t *palette, unsigned blue_shift) {
-    return hls && hls->image(w, h, bpp, pitch, flags, fps, data, palette, blue_shift);
+bool CAPTURE_HLSImage(unsigned w, unsigned h, unsigned bpp, unsigned pitch, unsigned flags, double fps, const uint8_t *data, const uint8_t *palette, unsigned blue_shift, bool hidden) {
+    return hls && hls->image(w, h, bpp, pitch, flags, fps, data, palette, blue_shift, hidden);
 }
 void CAPTURE_HLSAudio(unsigned rate, unsigned samples, const int16_t *data) { if (hls) hls->audio(rate, samples, data); }
 std::string CAPTURE_HLSError() { return hls ? hls->getError() : last_error; }
+
+#endif // C_EMSCRIPTEN
