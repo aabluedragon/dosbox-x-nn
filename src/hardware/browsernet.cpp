@@ -399,7 +399,7 @@ int BrowserNet_UDPRecv(UDPsocket socket,UDPpacket *packet) {
         int result = SDLNet_UDP_Recv(socket,&wire);
         if (result <= 0) { if (result < 0) return result; break; }
         if (!bridge->Feed(wire.address,wire.data,wire.len)) {
-            packet->len=std::min(wire.len,packet->maxlen);
+            packet->len=(std::min)(wire.len,packet->maxlen);
             std::memcpy(packet->data,wire.data,packet->len);
             packet->address=wire.address;packet->channel=wire.channel;packet->status=packet->len;
             return result;

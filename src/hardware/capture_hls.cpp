@@ -561,7 +561,7 @@ public:
             // that value, except the permitted short last part of a segment.
             const double fragment_time = std::ceil(fps * 0.18) / fps;
             part_time = fragment_time + 1024.0 / audio_rate + 0.001;
-            const unsigned gop = std::max(1u, (unsigned)std::lround(fps * segment_time));
+            const unsigned gop = (std::max)(1u, (unsigned)std::lround(fps * segment_time));
             const unsigned crf = options.quality ? 40 - (options.quality * 30 / 100) : 23;
             const unsigned fragment_us = (unsigned)((options.hls_type == "ll" ? fragment_time : segment_time) * 1000000);
             std::vector<std::string> args = {

@@ -144,7 +144,7 @@ public:
         return BrowserNet_UDPSend(socket,0,&packet) == 1;
     }
     bool ReceiveArray(uint8_t *data,size_t &size) override {
-        Poll(); size_t n = std::min(size,bytes.size());
+        Poll(); size_t n = (std::min)(size,bytes.size());
         for (size_t i = 0; i < n; ++i) { data[i] = bytes.front(); bytes.pop_front(); }
         size = n; return isopen;
     }
@@ -232,7 +232,7 @@ public:
         serial_flush(host,*browser); return true;
     }
     bool ReceiveArray(uint8_t *data,size_t &size) override {
-        Poll(); size_t n = std::min(size,bytes.size());
+        Poll(); size_t n = (std::min)(size,bytes.size());
         for (size_t i = 0; i < n; ++i) { data[i] = bytes.front(); bytes.pop_front(); }
         size = n; return isopen || n;
     }
@@ -275,7 +275,7 @@ public:
         UDPpacket packet={};packet.address=peer;packet.data=const_cast<uint8_t *>(data);packet.len=int(size);
         return BrowserNet_UDPSend(socket,-1,&packet)==1;
     }
-    bool ReceiveArray(uint8_t *data,size_t &size) override {Poll();size=std::min(size,bytes.size());for(size_t i=0;i<size;i++){data[i]=bytes.front();bytes.pop_front();}return isopen;}
+    bool ReceiveArray(uint8_t *data,size_t &size) override {Poll();size=(std::min)(size,bytes.size());for(size_t i=0;i<size;i++){data[i]=bytes.front();bytes.pop_front();}return isopen;}
     bool GetRemoteAddressString(char *buffer) override {std::strcpy(buffer,"browser-host");return isopen;}
 };
 #endif
