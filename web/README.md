@@ -176,3 +176,10 @@ the host, then type in the browser after the graphics screen appears. Native
 frame hashes for comparisons. The generated layout visitors can be regenerated
 with `tools/generate_portable_layouts.py --apply` using Python libclang; set
 `CLANG_RESOURCE_DIR` to the matching Clang builtin include directory if needed.
+
+NukemNet's embedded frontend expands the canvas to fit its popup or iframe at
+4:3. Guest storage reports write, truncate, rename and deletion changes to the
+embedder immediately, batching only mutations in the same worker turn. NukemNet
+uses those events to commit browser files automatically; no save interval is
+needed. Disk images retain the paged storage path rather than loading into the
+WASM heap.

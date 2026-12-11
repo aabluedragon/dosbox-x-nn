@@ -209,7 +209,7 @@ onmessage = (e) => {
         FS.writeFile('/dosbox-x.conf', conf);
         if (m.files || m.network?.mode === 'rollback') {
           fsMkdirs('/c');
-          guestFiles = installGuestFiles(FS, '/c');
+          guestFiles = installGuestFiles(FS, '/c', () => postMessage({type:'storage-dirty'}));
           for(const dir of m.directories||[]){if(typeof dir!=='string'||!dir.startsWith('/c/')||dir.split('/').some(p=>p==='..'||p==='.'||p.includes('\\')))throw new Error('Invalid guest directory');fsMkdirs(dir);}
           for (const f of (m.files || [])) {
             if(typeof f.path!=='string'||!f.path.startsWith('/c/')||f.path.split('/').some(p=>p==='..'||p==='.'||p.includes('\\')))throw new Error('Invalid imported file path');
@@ -233,6 +233,7 @@ onmessage = (e) => {
           }
         }
         postMessage({ type: 'started' });
+        guestFiles?.watch();
         // Hidden copies still consume the mixer ring; only playback is muted.
         if (!remoteViewer) startAudioPump(!!m.noAudio);
         Promise.resolve((typeof callMain === 'function' ? callMain : Module.callMain)(args)).then(()=>{guestExited=true;Module.__pauseAck?.();postMessage({type:'exited'});}).catch(err=>postMessage({type:'critical',line:String(err)}));

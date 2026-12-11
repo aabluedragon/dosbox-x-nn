@@ -620,7 +620,13 @@ window.dosboxNnRuntime={
 const embedSession=new URL(location.href).searchParams.get('session');
 const embedParent=window.parent!==window?window.parent:window.opener;
 if(new URL(location.href).searchParams.get('embed')==='1'&&embedParent&&/^[a-f0-9]{32}$/.test(embedSession||'')){
- const style=document.createElement('style');style.textContent='header,details,.note,.controls,#controls,#sidebar,#topbar{display:none!important} body{margin:0} canvas{max-width:100vw;max-height:100vh}';document.head.append(style);
+ const style=document.createElement('style');style.textContent=`
+ header,details,.note,.controls,#controls,#sidebar,#topbar{display:none!important}
+ html,body{margin:0;width:100%;height:100%;overflow:hidden}
+ #stage{position:fixed;inset:0;padding:0;display:grid;place-items:center;background:#000}
+ #canvas{width:min(100vw,133.333333dvh)!important;height:min(75vw,100dvh)!important;
+   min-width:0!important;max-width:none;max-height:none;aspect-ratio:4/3!important;object-fit:fill}
+ `;document.head.append(style);
  const reply=data=>embedParent.postMessage({protocol:'dosbox-nn-v1',session:embedSession,...data},location.origin);
  const actions=document.createElement('div');actions.style.cssText='position:fixed;top:2px;right:2px;z-index:20;opacity:.8';
  for(const [label,event] of [['Save','save'],['Exit','stop']]){const b=document.createElement('button');b.textContent=label;b.onclick=()=>reply({event});actions.append(b);}document.body.append(actions);
@@ -635,7 +641,7 @@ if(new URL(location.href).searchParams.get('embed')==='1'&&embedParent&&/^[a-f0-
  };
  actions.prepend(streamButton);
  window.addEventListener('beforeunload',event=>{if(started){event.preventDefault();event.returnValue='';}});
- const readyListener=event=>{if(event.data.type==='ready')reply({event:'ready'});if(event.data.type==='exited')reply({event:'exit'});if(event.data.type==='status'&&/^(Aborted:|Aborted\b|Start failed:)/.test(event.data.text||''))reply({event:'error',message:event.data.text});if(event.data.type==='critical')reply({event:'log',line:event.data.line});};
+ const readyListener=event=>{if(event.data.type==='ready')reply({event:'ready'});if(event.data.type==='exited')reply({event:'exit'});if(event.data.type==='storage-dirty')reply({event:'storage-dirty'});if(event.data.type==='status'&&/^(Aborted:|Aborted\b|Start failed:)/.test(event.data.text||''))reply({event:'error',message:event.data.text});if(event.data.type==='critical')reply({event:'log',line:event.data.line});};
  worker.addEventListener('message',readyListener);worker.addEventListener('error',event=>reply({event:'error',message:event.message||'Emulator worker failed'}));
  window.addEventListener('message',async event=>{
   const m=event.data;if(event.source!==embedParent||event.origin!==location.origin||m?.protocol!=='dosbox-nn-v1'||m.session!==embedSession||!Number.isSafeInteger(m.id))return;

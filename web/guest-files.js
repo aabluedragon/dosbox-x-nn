@@ -31,22 +31,35 @@
       }
       this.size = size; this.changed = true;
     }
-    rebase(file) { this.base = file; this.size = file.size; this.baseSize = file.size; this.dirty.clear(); for(const p of this.cache.values())sharedCache.delete(p);this.cache.clear(); this.changed = false; }
+    rebase(file) { this.base = file; this.size = file.size; this.baseSize = file.size; this.dirty.clear(); for(const p of this.cache.values())sharedCache.delete(p);this.cache.clear(); this.changed = false; this.relocated = false; }
   }
-  function installGuestFiles(FS, root) {
+  function installGuestFiles(FS, root, onChange = () => {}) {
+    let watching = false, queued = false;
+    function changed() {
+      if (!watching || queued) return;
+      queued = true;
+      queueMicrotask(() => { queued = false; if (watching) onChange(); });
+    }
     function file(node, base) {
       const storage = node.guestFile = new GuestFile(base), ops = node.node_ops;
-      node.node_ops = { ...ops, getattr(n) { return {...ops.getattr(n),size:storage.size,blocks:Math.ceil(storage.size / 4096)}; }, setattr(n,a) { if (a.size !== undefined) storage.truncate(a.size); const rest={...a}; delete rest.size; ops.setattr(n,rest); } };
-      node.stream_ops = { open() {}, close() {}, flush() {}, read(s,b,o,l,p) { return storage.read(b,o,l,p); }, write(s,b,o,l,p) { node.timestamp=Date.now(); return storage.write(b,o,l,p); }, llseek(s,o,w) { const pos=o+(w===1?s.position:w===2?storage.size:0); if(pos<0)throw new FS.ErrnoError(28); return pos; } };
+      node.node_ops = { ...ops, getattr(n) { return {...ops.getattr(n),size:storage.size,blocks:Math.ceil(storage.size / 4096)}; }, setattr(n,a) { if (a.size !== undefined && a.size !== storage.size) { storage.truncate(a.size); changed(); } const rest={...a}; delete rest.size; ops.setattr(n,rest); } };
+      node.stream_ops = { open() {}, close() {}, flush() {}, read(s,b,o,l,p) { return storage.read(b,o,l,p); }, write(s,b,o,l,p) { node.timestamp=Date.now(); const count=storage.write(b,o,l,p); if(count)changed(); return count; }, llseek(s,o,w) { const pos=o+(w===1?s.position:w===2?storage.size:0); if(pos<0)throw new FS.ErrnoError(28); return pos; } };
       return storage;
     }
     function directory(node) {
       const ops = node.node_ops;
-      node.node_ops = {...ops,mknod(parent,name,mode,dev) { const n=ops.mknod(parent,name,mode,dev); if(FS.isDir(mode))directory(n); else if(FS.isFile(mode))file(n,null); return n; }};
+      function moved(n) { if(n.guestFile){n.guestFile.changed=true;n.guestFile.relocated=true;} if(FS.isDir(n.mode))for(const child of Object.values(n.contents))moved(child); }
+      node.node_ops = {...ops,
+        mknod(parent,name,mode,dev) { const n=ops.mknod(parent,name,mode,dev); if(FS.isDir(mode))directory(n); else if(FS.isFile(mode))file(n,null); changed(); return n; },
+        unlink(parent,name) { ops.unlink(parent,name); changed(); },
+        rmdir(parent,name) { ops.rmdir(parent,name); changed(); },
+        rename(n,parent,name) { ops.rename(n,parent,name); moved(n); changed(); }
+      };
     }
     directory(FS.lookupPath(root).node);
-    function list(dir=root, out=[]) { for(const name of FS.readdir(dir)) { if(name==='.'||name==='..')continue; const path=dir+'/'+name,n=FS.lookupPath(path).node; if(FS.isDir(n.mode))list(path,out); else if(n.guestFile)out.push({path,size:n.guestFile.size,changed:n.guestFile.changed,backed:!!n.guestFile.base,baseSize:n.guestFile.baseSize,ranges:[...n.guestFile.dirty.keys()].sort((a,b)=>a-b).map(i=>({offset:i*PAGE,length:Math.min(PAGE,n.guestFile.size-i*PAGE)}))}); } return out; }
+    function list(dir=root, out=[]) { for(const name of FS.readdir(dir)) { if(name==='.'||name==='..')continue; const path=dir+'/'+name,n=FS.lookupPath(path).node; if(FS.isDir(n.mode))list(path,out); else if(n.guestFile)out.push({path,size:n.guestFile.size,changed:n.guestFile.changed,relocated:!!n.guestFile.relocated,backed:!!n.guestFile.base,baseSize:n.guestFile.baseSize,ranges:[...n.guestFile.dirty.keys()].sort((a,b)=>a-b).map(i=>({offset:i*PAGE,length:Math.min(PAGE,n.guestFile.size-i*PAGE)}))}); } return out; }
     return {
+      watch() { watching = true; if(list().some(f=>f.changed))changed(); },
       import(path,base) { FS.writeFile(path,new Uint8Array()); FS.lookupPath(path).node.guestFile.rebase(base); },
       list,
       read(path,offset,length) { if(!Number.isSafeInteger(offset)||offset<0||!Number.isInteger(length)||length<0||length>4*1024*1024)throw new Error('Invalid file range'); const data=new Uint8Array(length),n=FS.lookupPath(path).node.guestFile.read(data,0,length,offset); return data.slice(0,n).buffer; },
