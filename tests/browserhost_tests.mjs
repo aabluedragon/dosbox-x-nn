@@ -7,8 +7,8 @@ class Channel{constructor(label,options){Object.assign(this,{label,bufferedAmoun
 class Peer{
  constructor(){this.iceGatheringState='complete';this.connectionState='new';}
  createDataChannel(label,opts){return this.channel=new Channel(label,opts);}
- async createOffer(){return{type:'offer',sdp:'m=application 9 UDP/DTLS/SCTP webrtc-datachannel'};}
- async createAnswer(){return{type:'answer',sdp:'m=application 9 UDP/DTLS/SCTP webrtc-datachannel'};}
+ async createOffer(){return{type:'offer',sdp:'m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=candidate:1 1 udp 123 203.0.113.1 5000 typ host\r\n'};}
+ async createAnswer(){return{type:'answer',sdp:'m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=candidate:1 1 udp 123 203.0.113.1 5000 typ host\r\n'};}
  async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d};}async setRemoteDescription(d){this.remote=d;}
  close(){this.connectionState='closed';}
 }
@@ -38,4 +38,22 @@ test('an answerer whose channel opens during setup keeps its live connection',as
  class EagerPeer extends Peer{async setRemoteDescription(d){await super.setRemoteDescription(d);const c=new Channel('dosbox-serial',{ordered:true});this.ondatachannel({channel:c});c.onopen();}}
  globalThis.RTCPeerConnection=EagerPeer;
  try{const received=[];const host=new BrowserGameHost({mode:'serial',onPacket:(id,data)=>received.push([id,data.length])});const answer=await host.acceptOffer({type:'offer',sdp:'m=application 9 UDP/DTLS/SCTP webrtc-datachannel'});assert.equal(host.peers.get(answer.peer).timer,null);assert.deepEqual(received,[[answer.peer,0]]);host.close();}finally{globalThis.RTCPeerConnection=Peer;}
+});
+test('completed ICE gathering cannot silently advertise an empty or TCP-only offer',async()=>{
+ const pc=new EventTarget();Object.assign(pc,{iceGatheringState:'complete',connectionState:'new',localDescription:{sdp:''}});
+ await assert.rejects(gatherIce(pc),/without UDP candidates/);
+ pc.localDescription.sdp='a=candidate:1 1 tcp 123 203.0.113.1 5000 typ host\r\n';await assert.rejects(gatherIce(pc),/without UDP candidates/);
+ pc.iceGatheringState='gathering';const pending=gatherIce(pc,1000);pc.iceGatheringState='complete';pc.dispatchEvent(new Event('icegatheringstatechange'));await assert.rejects(pending,/without UDP candidates/);
+});
+test('hosting preflight reuses its first offer, including serial single-peer limits',async()=>{
+ for(const mode of ['ipx','serial']){
+  const host=new BrowserGameHost({mode});await host.prepare();await host.prepare();assert.equal(host.peers.size,1);
+  const offer=await host.createOffer();assert.equal(offer.peer,1);assert.equal(host.peers.size,1);assert.equal(host.preparedOffer,null);host.close();
+ }
+});
+test('blocked hosting preflight closes its peer instead of starting an unusable host',async()=>{
+ class Blocked extends Peer{async createOffer(){return {type:'offer',sdp:'m=application 9 UDP/DTLS/SCTP webrtc-datachannel'};}}
+ globalThis.RTCPeerConnection=Blocked;
+ try{const host=new BrowserGameHost({mode:'ipx'});await assert.rejects(host.prepare(),/without UDP candidates/);assert.equal(host.peers.size,0);host.close();}
+ finally{globalThis.RTCPeerConnection=Peer;}
 });

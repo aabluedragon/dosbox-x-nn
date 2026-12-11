@@ -6,14 +6,15 @@ const MAX_BYTES = 4 * 1024 * 1024;
 // Some STUN services answer IPv4 but never finish their IPv6 lookup. A
 // bounded gather must still publish the candidates that did arrive.
 export function gatherIce(pc, timeoutMs=10000) {
-  if(pc.iceGatheringState==='complete')return Promise.resolve();
+  const hasUdp=()=>pc.localDescription?.sdp?.split(/\r?\n/).some(line=>/^a=candidate:\S+ \d+ udp /i.test(line));
+  const noUdp=()=>new Error('WebRTC setup finished without UDP candidates. Check your browser WebRTC/proxy policy and network, or use a browser/device that permits direct UDP.');
+  if(pc.iceGatheringState==='complete')return hasUdp()?Promise.resolve():Promise.reject(noUdp());
   return new Promise((resolve,reject)=>{
     const finish=error=>{clearTimeout(timer);pc.removeEventListener('icegatheringstatechange',changed);pc.removeEventListener('connectionstatechange',closed);error?reject(error):resolve();};
-    const changed=()=>{if(pc.iceGatheringState==='complete')finish();};
+    const changed=()=>{if(pc.iceGatheringState==='complete')finish(hasUdp()?undefined:noUdp());};
     const closed=()=>{if(pc.connectionState==='closed')finish(new Error('Peer closed'));};
     const timer=setTimeout(()=>{
-      const candidates=pc.localDescription?.sdp?.split(/\r?\n/).some(line=>/^a=candidate:\S+ \d+ udp /i.test(line));
-      finish(candidates?undefined:new Error('ICE gathering timed out without UDP candidates'));
+      finish(hasUdp()?undefined:noUdp());
     },timeoutMs);
     pc.addEventListener('icegatheringstatechange',changed);
     pc.addEventListener('connectionstatechange',closed);
@@ -27,7 +28,15 @@ export class BrowserGameHost {
     this.mode=mode; this.host=gameHost; this.closed=false; this.peers=new Map();
     this.onPacket=onPacket; this.onPeer=onPeer; this.iceServers=iceServers; this.nextPeer=1; this.pending=[]; this.pendingBytes=0;
   }
+  // Validate hosting before the guest starts, and reuse that offer for the
+  // first participant instead of gathering ICE a second time.
+  async prepare() {
+    if(!this.host)return;
+    if(!this.preparing)this.preparing=this.createOffer().then(offer=>{this.preparedOffer=offer;});
+    await this.preparing;
+  }
   async createOffer() {
+    if(!this.closed&&this.preparedOffer){const offer=this.preparedOffer;this.preparedOffer=null;return offer;}
     if(this.closed || this.peers.size>=64 || (!this.host && this.peers.size)) throw new Error('Host is closed or full');
     const id=this.nextPeer++;
     if(id>=0x0ffffffe) throw new Error('Peer IDs exhausted; restart the host');
@@ -111,6 +120,7 @@ export class BrowserGameHost {
   disconnect(id) {
     const peer=this.peers.get(id);if(!peer)return;
     this.peers.delete(id);clearTimeout(peer.timer);peer.channel?.close();peer.pc.close();
+    if(this.preparedOffer?.peer===id)this.preparedOffer=null;
     if(peer.opened)this.onPeer(id,false);
   }
   close(){if(this.closed)return;this.closed=true;this.pending=[];this.pendingBytes=0;for(const id of [...this.peers.keys()])this.disconnect(id);}

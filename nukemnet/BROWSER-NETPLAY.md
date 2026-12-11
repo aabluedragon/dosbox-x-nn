@@ -22,6 +22,29 @@ browser IPX client refuses a legacy UDP fallback if its transport cannot load.
 Allow the configured game UDP port through the native machine's firewall for
 the intended peers. Signaling alone does not establish that UDP path.
 
+Managed Chrome can disable direct UDP even when the website and room signaling
+work. The runtime rejects ICE setup without UDP candidates and preflights a
+browser host before starting its guest, reporting the browser policy/network
+problem instead of sending an unusable invitation to native clients.
+An administrator can permit only the NN origin with Chrome's
+[`WebRtcIPHandlingUrl` policy](https://chromium.googlesource.com/chromium/src/+/main/components/policy/resources/templates/policy_definitions/WebRtc/WebRtcIPHandlingUrl.yaml).
+For example, on Linux a managed policy file can contain:
+
+```json
+{
+  "WebRtcIPHandlingUrl": [
+    {
+      "url": "http://localhost:3001",
+      "handling": "default_public_and_private_interfaces"
+    }
+  ]
+}
+```
+
+Use the actual NN origin, including its port. Other origins continue to follow
+the global WebRTC policy; `127.0.0.1` and `localhost` are different origins.
+After the policy refreshes, reload NN and start a fresh session.
+
 ## Automatic setup in NukemNet
 
 In the NukemNet checkout, run:
@@ -127,7 +150,11 @@ checks and zero desyncs.
 
 Internet crossplay validation now uses an unrestricted Windows laptop browser
 and Linux native NukemNet, with automatic room signaling and direct WebRTC in
-both host directions. The original managed Chrome's UDP policy was left intact.
+both host directions. Local Linux Chrome hosting was also verified through NN's
+room join, host Start and automatic IRC signaling with native IPX on port 23513,
+after allowing direct UDP for the NN origin only. The global UDP policy remains
+in place; a second localhost address without that exception still gathers no
+UDP candidates.
 See [CROSSPLAY-VALIDATION.md](CROSSPLAY-VALIDATION.md) for the gameplay matrix,
 benchmark conditions and remaining limits.
 

@@ -572,6 +572,7 @@ async function startDOSBox(files,options={}) {
       network=new BrowserGameHost({mode,gameHost:connection.role==='host',iceServers:options.iceServers||[],
         onPacket:(peer,data)=>{if(localNetwork?.forwardPort)localNetworkNotice('external',{peer,data:data.slice().buffer});else deliverNetwork(data,connection.role==='host'?{host:(0xf0000000|peer)>>>0,port:connection.port}:undefined);},
         onPeer:(peer,alive)=>{worker.postMessage({type:'network-peer-state',peer,alive});if(connection.role==='join'&&!alive)worker.postMessage({type:'network-disconnected',id:networkSocket});options.onPeer?.(peer,alive);}});
+      if(connection.role==='host')await network.prepare();
       }
     }else if(mode && (document.getElementById('netRole').value==='host'||document.getElementById('netTransport').value==='direct')){
       hostingPort=Number(document.getElementById('hostPort').value);
