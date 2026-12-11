@@ -418,11 +418,11 @@ static std::string CAPTURE_CommandPath() {
     return path;
 }
 
-bool CAPTURE_CommandStart(const CaptureVideoOptions &options, std::string &error) {
+bool CAPTURE_CommandStart(const CaptureVideoOptions &options, std::string &error, bool nukemnet) {
 #if !C_SSHOT
-    (void)options; error = "This build has no video capture support."; return false;
+    (void)options; (void)nukemnet; error = "This build has no video capture support."; return false;
 #else
-    if (NN_Lockdown() || control->SecureMode()) { error = "Video capture commands are disabled in secure/locked-down mode."; return false; }
+    if (NN_Lockdown() || (control->SecureMode() && !nukemnet)) { error = "Video capture commands are disabled in secure/locked-down mode."; return false; }
     if (CaptureState & CAPTURE_VIDEO) { error = "Video capture is already running. Use CAPTURE STOP first."; return false; }
     if (options.quality > 100 || !std::isfinite(options.max_seconds) || options.max_seconds < 0) { error = "Invalid capture limits or quality."; return false; }
     if (options.hide_commands && !options.hls) { error = "--hide-commands requires HLS output."; return false; }

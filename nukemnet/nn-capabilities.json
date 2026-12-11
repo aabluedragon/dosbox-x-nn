@@ -31,5 +31,7 @@
   "rollbackNetMaxCycles": true,
   "rollbackNetFileRules": true,
   "rollbackNetForceFiles": true,
-  "streamnetViewerFiles": true
+  "streamnetViewerFiles": true,
+  "captureHlsType": true,
+  "nnControlCapture": true
 }

@@ -76,7 +76,9 @@ HLS output
   CAPTURE START --hls-type ll --output "https://example.org/live/index.m3u8" --auth "user:password"
   CAPTURE STOP
 
---hls selects standard HLS. --hls-type also selects HLS and accepts:
+--hls selects HLS of the type set by [dosbox] capture hls type (standard unless
+set; NukemNet sets it from its Settings -> Streaming). --hls-type also selects
+HLS and overrides that setting. Types:
 
   standard  H.264/AAC fragmented MP4, approximately 6-second segments.
   short     Short-segment/tuned HLS, approximately 1-second segments and

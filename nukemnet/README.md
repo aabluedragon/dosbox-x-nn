@@ -5,7 +5,9 @@ This fork is the DOSBox-X that [NukemNet](https://nukemnet.com) downloads automa
 - `CAPTURE START|STOP|STATUS` controls video/audio recording from DOS. Optional
   `--output`, `--max-size`, `--max-time` and `--quality` configure AVI capture.
   `--hls-type standard|short|ll` creates H.264/AAC HLS, including CMAF partial
-  segments for LL-HLS, on the host filesystem or through HTTP/HTTPS PUT with
+  segments for LL-HLS (without `--hls-type`, `--hls` uses `[dosbox] capture hls
+  type`, standard by default; NukemNet sets it from Settings → Streaming, capability
+  `captureHlsType`), on the host filesystem or through HTTP/HTTPS PUT with
   `--auth user:password` and repeatable `--header "Key: Value"` options.
   `--hide-commands` masks outgoing DOS text screens; `CAPTURE HIDE-COMMANDS
   ON|OFF` changes it during a stream. Native HLS requires FFmpeg; native uploads
@@ -195,6 +197,15 @@ This fork is the DOSBox-X that [NukemNet](https://nukemnet.com) downloads automa
   `block <name> [name...]` (capability `streamnetBlockKeysLive`) replaces `[streamnet] block keys` at once, while the
   game runs (`block none`: no key); NukemNet sends it to the copies that serve viewers when the room's "Blocked keys"
   change during a game.
+  The player's own stream (capability `nnControlCapture`; NukemNet's Settings → Streaming): `capture-option <name>
+  <value>` lines set the next start's options (`output` a folder or an http(s) playlist address, `type`
+  standard|short|ll, `header Name: value` up to 16, `hide-commands on|off`, `quality`, `ffmpeg <path>`, `curl
+  <path>`), then `capture start|stop|status <id>` answers `capture <id> ok <status>` or `capture <id> error <why>`
+  (the id: up to 32 characters). A start is always HLS, with DOS text screens hidden unless the options say otherwise,
+  and uses up the options given before it (the next start begins from the defaults again, so an upload token is never
+  reused by a later start). Secure mode (`config -securemode`) does not refuse it, unlike `CAPTURE START`; a locked
+  down copy (`-streamnet-lockdown`) still never captures. `capture hide-commands on|off` changes a running stream's
+  privacy at once.
 - Remote play viewers choose how the picture is enlarged (capability `streamnetViewerScaling`): `[streamnet] viewer
   scaling = nearest | bilinear | sharp`, Ctrl+F7 in the viewer switches. Only the viewer does it, with the graphics card,
   after the frame arrived: the host sends the same picture whatever is chosen (no bandwidth, no latency); a software

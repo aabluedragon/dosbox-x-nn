@@ -1628,6 +1628,7 @@ void DOSBOX_SetupConfigSections(void) {
     const char* captureformats[] = { "default", "avi-zmbv", "mpegts-h264", "mpegts-h265", nullptr };
     const char* blocksizes[] = {"1024", "2048", "4096", "8192", "512", "256", nullptr };
     const char* capturechromaformats[] = { "auto", "4:4:4", "4:2:2", "4:2:0", nullptr };
+    const char* capturehlstypes[] = { "standard", "short", "ll", nullptr };
     const char* controllertypes[] = { "auto", "at", "xt", "pcjr", "pc98", nullptr }; // Future work: Tandy(?) and USB
     const char* auxdevices[] = {"none","2button","3button","intellimouse","intellimouse45",nullptr};
     const char* cputype_values[] = {"auto", "8086", "8086_prefetch", "80186", "80186_prefetch", "286", "286_prefetch", "386", "386_prefetch", "486old", "486old_prefetch", "486", "486_prefetch", "pentium", "pentium_mmx", "ppro_slow", "pentium_ii", "pentium_iii", "pentium_4", "experimental", nullptr };
@@ -2029,6 +2030,13 @@ void DOSBOX_SetupConfigSections(void) {
             "                            within one file with this choice, however not all software can support mid-stream format changes.\n"
             "mpegts-h265                 Use MPEG transport stream + H.265 + AAC audio. Resolution & refresh rate changes handled same as h264"
             );
+
+    Pstring = secprop->Add_string("capture hls type", Property::Changeable::Always,"standard");
+    Pstring->Set_values(capturehlstypes);
+    Pstring->Set_help("HLS type CAPTURE START uses when it is not given --hls-type (NukemNet sets it from its Settings -> Streaming).\n"
+            "standard   About 6-second segments: the most delay; works with any web server and player\n"
+            "short      About 1-second segments\n"
+            "ll         Low-Latency HLS: about 2-second segments with 0.2-second parts");
 
     Pint = secprop->Add_int("shell environment size",Property::Changeable::OnlyAtStart,0);
     Pint->SetMinMax(0,65280);

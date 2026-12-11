@@ -61,6 +61,7 @@ bool remoteplay_screen_hidden = false;
 
 #include "SDL.h"
 #include "bios.h"
+#include "capture_video.h"
 #include "control.h"
 #include "cpu.h"
 #include "dos_inc.h"
@@ -2027,6 +2028,13 @@ int Host_KeepaliveThread(void *) {
  *   rbseat <copy> <player>  a RollbackNet cluster's server: that player (its name in the session, "@host" for the
  *                           server's own) plays copy <copy> (1 = the first) from the next frame start the machines can
  *                           be handed over at; whoever played it gets a free copy (STREAMNET_RollbackSeat)
+ *   capture-option <name> <value>   for the next "capture start": output <path or http(s) URL>, type standard|short|ll,
+ *                           header <Name: value> (repeat for more), hide-commands on|off, quality 1..100,
+ *                           ffmpeg <path>, curl <path>
+ *   capture start|stop|status <id>  the player's own HLS stream (CAPTURE START --hls with those options; secure mode
+ *                           does not refuse it, see CAPTURE_CommandStart); answers "capture <id> ok <status>" or
+ *                           "capture <id> error <why>" to the sender at once
+ *   capture hide-commands on|off    changes the privacy of the running stream (CAPTURE HIDE-COMMANDS)
  * In RollbackNet key steps are dropped: typed into one machine they would put it out of step with the others.
  * Key steps go out one every 40 ms, so a game that polls the keyboard sees each of them. Anything else is ignored. */
 struct ControlStep {
@@ -2077,6 +2085,57 @@ void Control_QueueChar(char c) {
     }
 }
 
+/* The options of NukemNet's next "capture start": its player's stream (Settings -> Streaming). */
+CaptureVideoOptions Control_DefaultCapture(void) {
+    CaptureVideoOptions options;
+    options.hls = true;
+    options.hide_commands = true;
+    return options;
+}
+CaptureVideoOptions control_capture = Control_DefaultCapture();
+
+void Control_ResetCaptureOptions(void) { control_capture = Control_DefaultCapture(); }
+
+void Control_CaptureOption(const std::string &arg) {
+    const size_t space = arg.find(' ');
+    const std::string name = arg.substr(0,space), value = space == std::string::npos ? std::string() : arg.substr(space + 1);
+    if (name == "output") control_capture.output = value;
+    else if (name == "type") control_capture.hls_type = value;
+    else if (name == "header" && control_capture.headers.size() < 16) control_capture.headers.push_back(value);
+    else if (name == "hide-commands") control_capture.hide_commands = value != "off";
+    else if (name == "quality") control_capture.quality = (unsigned)std::min(std::max(strtol(value.c_str(),NULL,10),0L),100L);
+    else if (name == "ffmpeg" && !value.empty()) control_capture.ffmpeg = value;
+    else if (name == "curl" && !value.empty()) control_capture.curl = value;
+}
+
+void Control_Answer(const IPaddress &to,const std::string &text) {
+    const int written = snprintf((char*)control_pkt->data,(size_t)control_pkt->maxlen,"%s",text.c_str());
+    // snprintf returns what it would have written: a longer answer is sent cut, never past the buffer.
+    control_pkt->len = written < 0 ? 0 : std::min(written,control_pkt->maxlen - 1);
+    control_pkt->address = to;
+    BrowserNet_UDPSend(control_sock,-1,control_pkt);
+}
+
+void Control_Capture(const std::string &arg,const IPaddress &from) {
+    const size_t space = arg.find(' ');
+    const std::string action = arg.substr(0,space), id = space == std::string::npos ? std::string() : arg.substr(space + 1);
+    if (action == "hide-commands") { CAPTURE_SetHideCommands(id != "off"); return; }
+    if (id.empty() || id.size() > 32 || id.find(' ') != std::string::npos) return;
+    std::string error;
+    bool ok = true;
+    if (action == "start") {
+        CaptureVideoOptions options = control_capture;
+        Control_ResetCaptureOptions();      /* (the next start brings its own; the headers may hold a token) */
+        ok = CAPTURE_CommandStart(options,error,true);
+        if (ok) LOG_MSG("NUKEMNET: control channel: HLS stream started (%s)",options.hls_type.c_str());
+    } else if (action == "stop") {
+        ok = CAPTURE_CommandStop(error);
+    } else if (action != "status") {
+        return;
+    }
+    Control_Answer(from,"capture " + id + (ok ? " ok " + CAPTURE_CommandStatus() : " error " + error));
+}
+
 /* One command of a datagram that came from this address. */
 void Control_Command(const std::string &line,const IPaddress &from) {
     const size_t space = line.find(' ');
@@ -2102,6 +2161,10 @@ void Control_Command(const std::string &line,const IPaddress &from) {
         if (sp != std::string::npos && copy >= 1 && copy <= 8) {
             if (!STREAMNET_RollbackSeat(arg.substr(sp + 1), (unsigned)(copy - 1))) LOG_MSG("NUKEMNET: control channel: no seat change (%s)", arg.c_str());
         }
+    } else if (cmd == "capture-option") {
+        Control_CaptureOption(arg);
+    } else if (cmd == "capture") {
+        Control_Capture(arg,from);
     } else if (cmd == "sync" && !arg.empty() && arg.size() < sizeof(ControlStep::id)) {
         ControlStep &step = Control_Add(ControlStep::SYNC);
         step.to = from;

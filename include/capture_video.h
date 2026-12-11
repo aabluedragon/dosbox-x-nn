@@ -20,7 +20,9 @@ struct CaptureVideoOptions {
     std::string curl = "curl";
 };
 
-bool CAPTURE_CommandStart(const CaptureVideoOptions &options, std::string &error);
+/* nukemnet: started over NukemNet's control channel (its own player's stream), which secure mode does not refuse:
+ * secure mode keeps guest programs from host files, and this output is NukemNet's, not the guest's. */
+bool CAPTURE_CommandStart(const CaptureVideoOptions &options, std::string &error, bool nukemnet = false);
 bool CAPTURE_CommandStop(std::string &error);
 std::string CAPTURE_CommandStatus();
 void CAPTURE_SetHideCommands(bool hide);

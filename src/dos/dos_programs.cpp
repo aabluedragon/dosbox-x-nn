@@ -10134,7 +10134,8 @@ class CAPTURE : public Program {
                  "  --max-time SEC    Stop after SEC seconds of recorded video\n"
                  "  --quality 1..100  AVI lossless compression effort / HLS image quality\n"
                  "  --hls             Encode H.264/AAC HLS\n"
-                 "  --hls-type TYPE   standard (6s), short (1s), ll (2s + 0.2s parts)\n"
+                 "  --hls-type TYPE   standard (6s), short (1s), ll (2s + 0.2s parts);\n"
+                 "                    default: [dosbox] capture hls type\n"
                  "  --auth USER:PASS  HTTP/HTTPS Basic authentication\n"
                  "  --header \"K: V\"  HTTP upload header; repeat for multiple headers\n"
                  "  --hide-commands   Mask DOS text screens in the HLS stream\n"
@@ -10170,6 +10171,10 @@ public:
         }
         if (action != "START") { WriteOut("CAPTURE: expected START, STOP or STATUS.\n"); exit_status = 1; return; }
         CaptureVideoOptions options;
+        {   /* the HLS type unless --hls-type gives one */
+            Section_prop *sec = static_cast<Section_prop *>(control->GetSection("dosbox"));
+            if (sec != NULL) options.hls_type = sec->Get_string("capture hls type");
+        }
         for (unsigned i = 2; i <= cmd->GetCount(); ++i) {
             std::string key, value;
             cmd->FindCommand(i, key);
