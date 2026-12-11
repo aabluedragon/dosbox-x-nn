@@ -73,7 +73,7 @@ template<class T,Kind K=ScalarKind<T>()> struct Codec {
         const unsigned width=Width(K); Header(stream,K,count,count*width);
         for (size_t i=0;i<count;i++) {
             uint64_t bits=static_cast<uint64_t>(values[i]);
-            if(K==U64 && bits==static_cast<uint64_t>(std::numeric_limits<T>::max())) bits=UINT64_MAX;
+            if(K==U64 && bits==static_cast<uint64_t>((std::numeric_limits<T>::max)())) bits=UINT64_MAX;
             Put(stream,bits,width);
         }
     }
@@ -82,8 +82,8 @@ template<class T,Kind K=ScalarKind<T>()> struct Codec {
         for (size_t i=0;i<count;i++) {
             uint64_t bits=Get(stream,Width(K));
             // Bitu(-1) is the same guest sentinel on 32- and 64-bit hosts.
-            if (K==U64 && bits==UINT64_MAX) bits=static_cast<uint64_t>(std::numeric_limits<T>::max());
-            if (K==U64 && bits>static_cast<uint64_t>(std::numeric_limits<T>::max())) throw std::runtime_error("portable unsigned value out of range");
+            if (K==U64 && bits==UINT64_MAX) bits=static_cast<uint64_t>((std::numeric_limits<T>::max)());
+            if (K==U64 && bits>static_cast<uint64_t>((std::numeric_limits<T>::max)())) throw std::runtime_error("portable unsigned value out of range");
             values[i]=static_cast<T>(bits);
         }
     }
