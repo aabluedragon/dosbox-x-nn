@@ -143,6 +143,11 @@ COMMIT_HASH=`git rev-parse --short=7 HEAD 2>/dev/null || echo "unknown"`
 AC_SUBST([COMMIT_HASH])
 AC_MSG_RESULT([$COMMIT_HASH])
 
+AC_PATH_PROGS([PYTHON_FOR_BUILD], [python3 python])
+AS_IF([test -z "$PYTHON_FOR_BUILD"], [AC_MSG_ERROR([Python 3 is required to generate build identity])])
+AS_IF([! "$PYTHON_FOR_BUILD" -c 'import sys; sys.exit(sys.version_info < (3, 8))'],
+      [AC_MSG_ERROR([Python 3.8 or newer is required to generate build identity])])
+
 GITBRANCH="${GITHUB_REF_NAME:-`git rev-parse --abbrev-ref HEAD 2>/dev/null`}"
 OSFREE=0
 AH_TEMPLATE(C_OSFREE,[Define to 1 to make an OSFREE version])

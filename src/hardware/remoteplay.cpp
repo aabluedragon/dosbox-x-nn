@@ -26,6 +26,7 @@
 
 #include "dosbox.h"
 #include "remoteplay.h"
+#include "nn_version.h"
 #include "browsernet.h"
 #ifdef EMSCRIPTEN
 #include <emscripten.h>
@@ -5468,7 +5469,7 @@ public:
     }
 
     void updateTitle(void) {
-        std::string t = "DOSBox-X-NN remote play"; /* the host's address stays private */
+        std::string t = std::string(NN_WindowTitle()) + " remote play"; /* the host's address stays private */
         if (title_note_until && (int32_t)(SDL_GetTicks() - title_note_until) < 0) t += " - " + title_note;
         if (!welcomed) t += " (connecting...)";
         else if (captured) t += " - Ctrl+F10 releases the mouse";
@@ -6530,7 +6531,7 @@ public:
 
         SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"nearest");
         SDL_SetHint(SDL_HINT_RENDER_VSYNC,"0");     /* each frame shows the moment it arrives, never waiting for the display */
-        window = SDL_CreateWindow("DOSBox-X-NN remote play",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,
+        window = SDL_CreateWindow((std::string(NN_WindowTitle()) + " remote play").c_str(),SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,
             960,720,SDL_WINDOW_RESIZABLE);
         if (window == NULL) { error = std::string("Unable to open a window: ") + SDL_GetError(); return false; }
         renderer = SDL_CreateRenderer(window,-1,SDL_RENDERER_ACCELERATED);

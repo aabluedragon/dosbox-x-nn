@@ -32,7 +32,13 @@ endif
 .rc.o:
 	$(WINDRES) -o $@ $<
 
-dosbox_x_SOURCES = dosbox.cpp $(ico_stuff)
+dosbox_x_SOURCES = dosbox.cpp nn_version.cpp $(ico_stuff)
+BUILT_SOURCES = nn_build_info.h
+CLEANFILES = nn_build_info.h
+.PHONY: nn-build-info-force
+nn_build_info.h: nn-build-info-force $(top_srcdir)/tools/generate_nn_build_info.py
+	$(PYTHON_FOR_BUILD) "$(top_srcdir)/tools/generate_nn_build_info.py" --output "$@"
+nn_version.$(OBJEXT): nn_build_info.h
 dosbox_x_LDADD = debug/libdebug.a dos/libdos.a shell/libshell.a builtin/libbuiltin.a \
                ints/libints.a hardware/serialport/libserial.a hardware/parport/libparallel.a \
                libs/passthroughio/libpassthroughio.a gui/libgui.a monitor/libmonitor.a libs/gui_tk/libgui_tk.a hardware/libhardware.a \
@@ -108,7 +114,7 @@ distclean-local:
 
 if !EMSCRIPTEN
 nodist_noinst_DATA = nn-capabilities.json
-CLEANFILES = nn-capabilities.json
+CLEANFILES += nn-capabilities.json
 nn-capabilities.json: $(top_srcdir)/nukemnet/nn-capabilities.json
 	cp "$(top_srcdir)/nukemnet/nn-capabilities.json" "$@"
 

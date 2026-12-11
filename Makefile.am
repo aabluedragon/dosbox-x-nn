@@ -1,6 +1,6 @@
 # Main Makefile for DOSBox-X
 
-EXTRA_DIST = web/index.html web/worker.js web/guest-files.js web/guest-files.test.cjs web/catalogue.json web/browsernet.js web/browserhost.js web/signaling.js web/serve.py web/serve.sh \
+EXTRA_DIST = tools/generate_nn_build_info.py tests/nn_build_info_tests.py vs/generate-nn-build-info.cmd web/index.html web/worker.js web/guest-files.js web/guest-files.test.cjs web/catalogue.json web/browsernet.js web/browserhost.js web/signaling.js web/serve.py web/serve.sh \
  nukemnet/BROWSER-NETPLAY.md nukemnet/nn-capabilities.json build-wasm.sh autogen.sh build-browsernet.sh src/browsernet/Cargo.toml src/browsernet/Cargo.lock \
  src/browsernet/src/lib.rs src/browsernet/src/demux.rs src/browsernet/src/ffi.rs \
  src/browsernet/src/signaling.rs src/browsernet/src/bin/dosbox-nn-signaling.rs \

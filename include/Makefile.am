@@ -1,4 +1,5 @@
 noinst_HEADERS =  \
+nn_version.h \
 bios.h \
 bios_disk.h \
 util_pointer.h \

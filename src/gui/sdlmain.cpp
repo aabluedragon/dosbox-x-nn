@@ -1268,75 +1268,47 @@ void GFX_SetTitle(int32_t cycles, int frameskip, Bits timing, bool paused) {
 //  static Bits internal_frameskip=0;
     static int32_t internal_cycles=0;
 //  static Bits internal_timing=0;
-    char title[250] = {0};
-
     Section_prop *section = static_cast<Section_prop *>(control->GetSection("SDL"));
     assert(section != NULL);
     titlebar = section->Get_string("titlebar");
-
     if (cycles != -1) internal_cycles = cycles;
-//  if (timing != -1) internal_timing = timing;
-//  if (frameskip != -1) internal_frameskip = frameskip;
 
-#ifdef C_OSFREE
-    constexpr const char* dosbox_name = "DOSBox-X-NN OSFREE";
-#else
-    constexpr const char* dosbox_name = "DOSBox-X-NN";  /* NukemNet's fork: its window says so */
-#endif
-
-    bool showbasic = section->Get_bool("showbasic");
-    if (showbasic) {
-        sprintf(title, "%s%s%s %s", dosbox_title.c_str(), dosbox_title.empty() ? "" : " - ", dosbox_name, NN_RELEASE);
-
-        const char *what = RunningProgram.c_str();
-        if (!RunningProgram.empty()) {
-            char *p = title + strlen(title); // append to end of string
-
-            sprintf(p,": %s - ", what);
-        }
-
-        char *p = title + strlen(title); // append to end of string
+    std::string title = dosbox_title.empty() ? NN_WindowTitle()
+        : dosbox_title + " - " + NN_WindowTitle();
+    char stats[96];
+    if (section->Get_bool("showbasic")) {
+        if (!RunningProgram.empty()) title += ": " + RunningProgram;
+        title += " - ";
         if (CPU_CycleAutoAdjust && menu.hidecycles && !menu.showrt)
-            sprintf(p,"%d%%", (int)internal_cycles);
+            snprintf(stats, sizeof(stats), "%d%%", (int)internal_cycles);
         else
-            sprintf(p,"%d cycles/ms", (int)internal_cycles);
-    } else
-        sprintf(title, "%s%s%s", dosbox_title.c_str(), dosbox_title.empty() ? "" : " - ", dosbox_name);
-
+            snprintf(stats, sizeof(stats), "%d cycles/ms", (int)internal_cycles);
+        title += stats;
+    }
     if (!menu.hidecycles) {
-        char *p = title + strlen(title); // append to end of string
-
-        sprintf(p,", FPS %2d",(int)frames);
+        snprintf(stats, sizeof(stats), ", FPS %2d", (int)frames);
+        title += stats;
     }
-
     if (menu.showrt) {
-        char *p = title + strlen(title); // append to end of string
-
-        sprintf(p,", %2d%%/RT",(int)floor((rtdelta / 10) + 0.5));
+        snprintf(stats, sizeof(stats), ", %2d%%/RT", (int)floor((rtdelta / 10) + 0.5));
+        title += stats;
     }
-
-    if (titlebar != NULL && *titlebar != 0) {
-        char *p = title + strlen(title); // append to end of string
-
-        sprintf(p,": %s",titlebar);
-    }
-
+    if (titlebar != NULL && *titlebar != 0) title += std::string(": ") + titlebar;
     if (sdl.mouse.locked) {
         std::string get_mapper_shortcut(const char *name);
-        std::string key=get_mapper_shortcut("capmouse");
-        strcat(title, key.size()?(" ["+key+" releases mouse]").c_str():" [mouse locked]");
+        const std::string key = get_mapper_shortcut("capmouse");
+        title += key.empty() ? " [mouse locked]" : " [" + key + " releases mouse]";
     }
-
-    if (paused) strcat(title," PAUSED");
-    if (ticksLocked) strcat(title, " TURBO");
-    if (remoteplay_screen_hidden && strlen(title) < sizeof(title) - 20) strcat(title, " (screen hidden)");
+    if (paused) title += " PAUSED";
+    if (ticksLocked) title += " TURBO";
+    if (remoteplay_screen_hidden) title += " (screen hidden)";
 #if C_DEBUG
-    if (IsDebuggerActive()) strcat(title," DEBUGGER");
+    if (IsDebuggerActive()) title += " DEBUGGER";
 #endif
 #if defined(C_SDL2)
-    SDL_SetWindowTitle(sdl.window,title);
+    SDL_SetWindowTitle(sdl.window, title.c_str());
 #else
-    SDL_WM_SetCaption(title,VERSION);
+    SDL_WM_SetCaption(title.c_str(), NN_WindowTitle());
 #endif
 }
 
@@ -2001,7 +1973,7 @@ SDL_Window* GFX_SetSDLWindowMode(uint16_t width, uint16_t height, SCREEN_TYPES s
             SDL_DestroyWindow(sdl.window);
         }
 
-        sdl.window = SDL_CreateWindow("",
+        sdl.window = SDL_CreateWindow(NN_WindowTitle(),
                                       SDL_WINDOWPOS_UNDEFINED_DISPLAY(sdl.displayNumber?sdl.displayNumber-1:0),
                                       SDL_WINDOWPOS_UNDEFINED_DISPLAY(sdl.displayNumber?sdl.displayNumber-1:0),
                                       width, height,
@@ -2425,7 +2397,7 @@ void GFX_SyncProgress(const char *heading, double fraction, const char *detail) 
 #elif defined(C_SDL2)
     if (sdl.window != NULL) {
         char title[200];
-        snprintf(title, sizeof(title), "%s %d%%", heading, pct);
+        snprintf(title, sizeof(title), "%s - %s %d%%", NN_WindowTitle(), heading, pct);
         if (!sync_title_on) { const char *t = SDL_GetWindowTitle(sdl.window); sync_title_saved = t ? t : ""; sync_title_on = true; }
         SDL_SetWindowTitle(sdl.window, title);
     }
@@ -4838,7 +4810,7 @@ static void GUI_StartUp() {
 #endif
 
 #if defined(C_SDL2)
-    SDL_SetWindowTitle(sdl.window,"DOSBox-X-NN");
+    SDL_SetWindowTitle(sdl.window,NN_WindowTitle());
     if (posx >= 0 && posy >= 0) {
 #if WIN32
         HWND hwnd = GetHWND();
@@ -4877,7 +4849,7 @@ static void GUI_StartUp() {
 #endif
     }
 #else
-    SDL_WM_SetCaption("DOSBox-X-NN",VERSION);
+    SDL_WM_SetCaption(NN_WindowTitle(),NN_WindowTitle());
 #endif
 
 #if defined(C_SDL2)
@@ -10093,7 +10065,7 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
 #endif
 
         /* -- Welcome to DOSBox-X! */
-        LOG_MSG("DOSBox-X-NN %s, based on DOSBox-X version %s Commit %s (%s %s %d-bit)",NN_RELEASE, VERSION, GIT_COMMIT_HASH, OS_PLATFORM_LONG, SDL_STRING, OS_BIT_INT);
+        LOG_MSG("DOSBox-X-NN %s (release %s), based on DOSBox-X version %s Commit %s (%s %s %d-bit)",NN_BuildVersion(), NN_RELEASE, VERSION, NN_BuildRevision(), OS_PLATFORM_LONG, SDL_STRING, OS_BIT_INT);
         LOG(LOG_MISC,LOG_NORMAL)("Copyright 2011-%s The DOSBox-X Team. Project maintainer: joncampbell123 (The Great Codeholio). DOSBox-X published under GNU GPL.",std::string(COPYRIGHT_END_YEAR).c_str());
 
 #if defined(MACOSX)

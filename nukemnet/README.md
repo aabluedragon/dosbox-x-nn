@@ -774,3 +774,20 @@ more than three computers.
 5. Update `RELEASE` in `site/src/lib/dosbox-x-nn.ts` (`DOSBOX_X_NN_RELEASE`), which nukemnet.com's Downloads page links
    to. The next NukemNet release should also pin it with its SHA-256 values in `app/src/lib/dosbox-x-download.ts`
    (`PINNED_DOSBOX_X_NN`): new installations and players whose release check fails get that one.
+
+### Build identity in window titles
+
+Native window titles always include the build's UTC date/time and Git revision,
+for example `DOSBox-X-NN 20261211-120000Z-g012345678`. Uncommitted tracked or
+untracked source adds `-dirty`; source archives without Git metadata use `nogit`.
+The identity remains visible with `showbasic=false`, during synchronization and
+in StreamNet viewer windows. Startup logs include this identity and the published
+release separately. `NN_RELEASE` remains the release packaging identifier; a
+local rebuild does not publish or rename a release.
+
+Autotools generates the identity on every `make`, including incremental builds.
+Only the small version compilation unit needs rebuilding for a new timestamp.
+Visual Studio generates it before compilation, separately for each configuration.
+Both require Python 3.8 or newer. `SOURCE_DATE_EPOCH` fixes the UTC timestamp for
+reproducible builds. The generated header lives in the build directory and is
+not committed. Check generation with `python3 tests/nn_build_info_tests.py`.

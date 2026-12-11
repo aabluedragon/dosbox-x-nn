@@ -1235,6 +1235,9 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClCompile Include="..\src\debug\debug_gui.cpp" />
     <ClCompile Include="..\src\debug\debug_mcp.cpp" />
     <ClCompile Include="..\src\debug\debug_win32.cpp" />
+    <ClCompile Include="..\src\nn_version.cpp">
+      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
     <ClCompile Include="..\src\dosbox.cpp" />
     <ClCompile Include="..\src\dos\cdrom.cpp" />
     <ClCompile Include="..\src\dos\cdrom_aspi_win32.cpp" />
@@ -2068,6 +2071,13 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
   <ItemGroup>
     <Natvis Include="String.natvis" />
   </ItemGroup>
+  <PropertyGroup>
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
+  </PropertyGroup>
+  <Target Name="GenerateNNBuildInfo" BeforeTargets="ClCompile">
+    <MakeDir Directories="$(IntDir)" />
+    <Exec Command="&quot;$(ProjectDir)generate-nn-build-info.cmd&quot; --output &quot;$(IntDir)nn_build_info.h&quot;" />
+  </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
