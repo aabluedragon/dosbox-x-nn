@@ -1,0 +1,2 @@
+# The AAC bundle embeds WASM data in a JavaScript string; preserve its bytes.
+web/vendor/aac-encoder.mjs -text -diff -whitespace
