@@ -16,7 +16,6 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'build-browsernet'))
 
-@unittest.skipUnless(shutil.which('nasm') and (TARGET / 'debug/examples/rtc_peer').exists(), 'build rtc_peer and install nasm first')
 class NativeRtcClientTests(unittest.TestCase):
     def test_ipx_registration_retries_reuse_one_slot(self):
         with tempfile.TemporaryDirectory(prefix='dosbox-rtc-ipx-server-') as name, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
@@ -114,9 +113,27 @@ exit
                             game.kill()
                             game.wait()
 
+    def test_ipx_missing_browser_library_refuses_legacy_fallback(self):
+        with tempfile.TemporaryDirectory(prefix='dosbox-rtc-no-library-') as name, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
+            folder = Path(name)
+            server.bind(('127.0.0.1', 0))
+            server.settimeout(.3)
+            (folder/'client.conf').write_text('[sdl]\noutput=surface\nshowmenu=false\n[ipx]\nipx=true\n[autoexec]\nipxnet connect 127.0.0.1 ' + str(server.getsockname()[1]) + '\nexit\n')
+            env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy', NN_BROWSER_CLIENT='ipx',
+                       NN_BROWSER_LIBRARY=str(folder/'missing-library.so'), NN_BROWSER_STATUS_FILE=str(folder/'status.json'))
+            result = subprocess.run([str(ROOT/'src/dosbox-x'), '-conf', str(folder/'client.conf'), '-noconsole'], cwd=ROOT, env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(json.loads((folder/'status.json').read_text())['state'], 'error')
+            self.assertIn('refusing a legacy UDP fallback', result.stdout)
+            with self.assertRaises(socket.timeout):
+                server.recvfrom(1024)
+
+    @unittest.skipUnless(shutil.which('nasm') and (TARGET / 'debug/examples/rtc_peer').exists(), 'build rtc_peer and install nasm first')
     def test_serial_all_bytes(self):
         self.serial_all_bytes(False)
 
+    @unittest.skipUnless(shutil.which('nasm') and (TARGET / 'debug/examples/rtc_peer').exists(), 'build rtc_peer and install nasm first')
     def test_serial_host_mailbox_all_bytes(self):
         self.serial_all_bytes(True)
 

@@ -983,7 +983,18 @@ bool ConnectToServer(char const *strAddr) {
 
 		// Select an anonymous UDP port
 		ipxClientSocket = SDLNet_UDP_Open(BrowserNet_ClientPort(0));
-        if(ipxClientSocket)BrowserNet_Attach(ipxClientSocket,0,BrowserNetMode::Ipx);
+		if(ipxClientSocket){
+            const bool attached=BrowserNet_Attach(ipxClientSocket,0,BrowserNetMode::Ipx);
+#if !defined(C_EMSCRIPTEN)
+            const char *client=std::getenv("NN_BROWSER_CLIENT");
+            if(client&&std::strcmp(client,"ipx")==0&&!attached){
+                LOG_MSG("IPX: browser transport could not start; refusing a legacy UDP fallback");
+                BrowserNet_UDPClose(ipxClientSocket);return false;
+            }
+#else
+            (void)attached;
+#endif
+        }
 		if(ipxClientSocket) {
 			// Bind UDP port to address to channel
 			UDPChannel = SDLNet_UDP_Bind(ipxClientSocket,-1,&ipxServConnIp);

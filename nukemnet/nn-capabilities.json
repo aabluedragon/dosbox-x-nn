@@ -18,6 +18,7 @@
   "streamnetBlockKeys": true,
   "streamnetReportInput": true,
   "nnControl": true,
+  "browserNetplay": true,
   "streamnetBlockKeysLive": true,
   "streamnetMove": true,
   "streamnetViewerScaling": true,

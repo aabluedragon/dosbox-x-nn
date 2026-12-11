@@ -246,7 +246,13 @@ bool BrowserNet_Attach(UDPsocket socket,uint16_t port,BrowserNetMode mode) {
     if (!socket) return false;
     if(port==0) {
         if(!client_requested(mode))return false;
-        auto *local=SDLNet_UDP_GetPeerAddress(socket,-1);if(!local||!api().create_client)return false;
+        auto *local=SDLNet_UDP_GetPeerAddress(socket,-1);
+        if(!local||!api().create_client||!api().rtc_offer){
+            LOG_MSG("WEBNET: browser client transport library is missing or outdated");
+            if(const char *status=std::getenv("NN_BROWSER_STATUS_FILE"))
+                write_setup_file(status,"{\"state\":\"error\",\"error\":\"Browser client transport library is missing or outdated.\"}\n");
+            return false;
+        }
         const uint16_t bound=SDL_SwapBE16(local->port);
         void *engine=api().create_client(bound,static_cast<uint32_t>(mode));if(!engine)return false;
         auto bridge=BrowserNet::Adopt(engine,bound,mode);

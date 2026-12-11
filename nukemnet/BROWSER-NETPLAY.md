@@ -14,6 +14,14 @@ Build the native executable normally, then run `./build-browsernet.sh`. Keep
 The script also builds `dosbox-nn-signaling`. Build WASM with `./build-wasm.sh`
 and serve `web/` over HTTPS (HTTP is sufficient on localhost).
 
+Select this current native build in NukemNet's **Settings → DOSBox**. Older NN
+emulators can support native IPX while lacking browser crossplay. Current builds
+declare `browserNetplay: true` in `nn-capabilities.json`; NukemNet checks this
+and the browser transport library before starting a crossplay session. A native
+browser IPX client refuses a legacy UDP fallback if its transport cannot load.
+Allow the configured game UDP port through the native machine's firewall for
+the intended peers. Signaling alone does not establish that UDP path.
+
 ## Automatic setup in NukemNet
 
 In the NukemNet checkout, run:
