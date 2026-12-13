@@ -1,5 +1,5 @@
 /* Browser AV1 (or H.265)/AAC encoding runs separately from the DOS VM. GPL-2.0-or-later. */
-import {Output,NullTarget,Mp4OutputFormat,CmafOutputFormat,VideoSampleSource,VideoSample,AudioSampleSource,AudioSample,canEncodeVideo,canEncodeAudio} from './vendor/mediabunny.mjs';
+import {Quality,Output,NullTarget,Mp4OutputFormat,CmafOutputFormat,VideoSampleSource,VideoSample,AudioSampleSource,AudioSample,canEncodeVideo,canEncodeAudio} from './vendor/mediabunny.mjs';
 import {HlsPublisher,HlsSegments,joinBytes} from './hls-publisher.mjs';
 import {videoClock,fragmentVideoTime} from './mp4-clock.mjs';
 let output,video,audio,publisher,segments,canvas,ctx,source,sourceCtx,endTime=0,stopped=false,frameCount=0,gop=30,ready=Promise.resolve(),videoChain=Promise.resolve(),audioChain=Promise.resolve();
@@ -23,7 +23,11 @@ async function start(options,directory){
     onMoof:data=>{moof=data;},
     onMdat:data=>{const time=fragmentVideoTime(moof,clock),bytes=joinBytes(moof,data);if(time===null)segments.tail(bytes);else segments.fragment(bytes,time);},
   })});
-  video=new VideoSampleSource({codec,bitrate:Math.round((options.quality?500000+options.quality*45000:2500000)*.6),latencyMode:'realtime',keyFrameInterval:options.type==='ll'?.199999:segments.duration-.000001,hardwareAcceleration:'no-preference',sizeChangeBehavior:'deny'});
+  // A quality level, not a bitrate: the encoder then spends bits only where the picture changes, so menus and
+  // slow games cost a fraction of what a fixed bitrate did (which was the same for a still screen as for action).
+  // options.quality 1..100 as the native encoder takes it (27 low, 40 medium, 57 high, 70 very high).
+  const level=Math.min(1.1,Math.max(0,((options.quality||40)-14)/52));
+  video=new VideoSampleSource({codec,quality:new Quality(level),latencyMode:'realtime',keyFrameInterval:options.type==='ll'?.199999:segments.duration-.000001,hardwareAcceleration:'no-preference',sizeChangeBehavior:'deny'});
   audio=new AudioSampleSource({codec:'aac',bitrate:96000});
   output.addVideoTrack(video,{frameRate:30});output.addAudioTrack(audio);
   await output.start();postMessage({type:'ready'});

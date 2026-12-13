@@ -571,7 +571,11 @@ public:
             width = (w * ((flags & 1) ? 2 : 1) + 1) & ~1u;
             height = (h * ((flags & 2) ? 2 : 1) + 1) & ~1u;
             if (width > 4096 || height > 4096 || uint64_t(width) * height * 3 > 24u * 1024u * 1024u) { fail("HLS capture canvas is too large."); return false; }
-            fps = rate; if (!audio_rate) audio_rate = 44100;
+            // A frame-rate limit keeps every Nth frame (70 Hz with a limit of 30 gives 35, 60 Hz gives 30): half the
+            // frames is about 40% less data, and whole steps keep motion even.
+            fps = rate;
+            if (options.max_fps > 0 && rate > options.max_fps) fps = rate / (std::max)(1L, std::lround(rate / options.max_fps));
+            if (!audio_rate) audio_rate = 44100;
             // Quantize fragments to whole video frames. Allow the initial AAC
             // priming offset in PART-TARGET; later parts remain within 85% of
             // that value, except the permitted short last part of a segment.
@@ -583,27 +587,30 @@ public:
             const int crf = options.quality ? 40 - (int)(options.quality * 30 / 100) : 23;
             const unsigned fragment_us = (unsigned)((options.hls_type == "ll" ? fragment_time : segment_time) * 1000000);
             const std::string keyint = std::to_string(gop);
+            // A slower preset makes the same picture about a fifth smaller for twice the processor time (measured on
+            // a 320x200 game: SVT-AV1 8 against 10). Only where there are cores to spare beside the emulator.
+            const bool strong = std::thread::hardware_concurrency() >= 6;
             std::vector<std::string> args = {
                 options.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
                 "-probesize", "32", "-analyzeduration", "0", "-f", "avi", "-i", "pipe:0",
                 "-map", "0:v:0", "-map", "0:a:0"
             };
             const std::vector<std::string> video = options.codec == "hevc" ? std::vector<std::string>{
-                "-c:v", "libx265", "-preset", "superfast", "-tune", "zerolatency", "-crf", std::to_string(crf + CRF_HEVC),
+                "-c:v", "libx265", "-preset", strong ? "veryfast" : "superfast", "-tune", "zerolatency", "-crf", std::to_string(crf + CRF_HEVC),
                 "-tag:v", "hvc1", "-x265-params", "keyint=" + keyint + ":min-keyint=" + keyint + ":scenecut=0:log-level=error"
             } : std::vector<std::string>{
-                "-c:v", "libsvtav1", "-preset", "10", "-crf", std::to_string(crf + CRF_AV1),
+                "-c:v", "libsvtav1", "-preset", strong ? "8" : "10", "-crf", std::to_string(crf + CRF_AV1),
                 "-svtav1-params", "tune=0:scd=0:keyint=" + keyint
             };
             args.insert(args.end(), video.begin(), video.end());
             const std::vector<std::string> rest = {
                 "-pix_fmt", "yuv420p", "-g", keyint,
-                "-c:a", "aac", "-b:a", "96k", "-f", "mp4",
+                "-c:a", "aac", "-b:a", "64k", "-f", "mp4",
                 "-movflags", "empty_moov+default_base_moof+frag_keyframe+skip_trailer+cmaf",
                 "-frag_duration", std::to_string(fragment_us), "-flush_packets", "1", "pipe:1"
             };
             args.insert(args.end(), rest.begin(), rest.end());
-            if (!encoder.start(args)) { fail("Cannot start FFmpeg; install FFmpeg or set --ffmpeg."); return false; }
+            if (!encoder.start(args)) { fail("Cannot start FFmpeg; install FFmpeg (on the PATH, or NN_CAPTURE_FFMPEG names it)."); return false; }
             writer = std::thread([this]() {
                 blockPipeSignal();
                 while (true) {

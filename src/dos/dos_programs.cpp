@@ -10137,6 +10137,7 @@ class CAPTURE : public Program {
                  "  --codec CODEC     HLS picture format: av1 (default) or hevc\n"
                  "  --hls-type TYPE   standard (6s), short (1s), ll (2s + 0.2s parts);\n"
                  "                    default: [dosbox] capture hls type\n"
+                 "  --max-fps N       HLS: at most about N frames a second (every 2nd or 3rd frame)\n"
                  "  --auth USER:PASS  HTTP/HTTPS Basic authentication\n"
                  "  --header \"K: V\"  HTTP upload header; repeat for multiple headers\n"
                  "  --hide-commands   Mask DOS text screens in the HLS stream\n"
@@ -10188,7 +10189,7 @@ public:
             for (auto &c : key) c = (char)tolower((unsigned char)c);
             if (key == "--hls") { options.hls = true; continue; }
             if (key == "--hide-commands" || key == "--show-commands") { options.hide_commands = key == "--hide-commands"; continue; }
-            if (key != "--output" && key != "--max-size" && key != "--max-time" && key != "--quality" && key != "--hls-type" && key != "--codec" && key != "--auth" && key != "--header") { error = "Unknown option; use CAPTURE /? for help."; break; }
+            if (key != "--output" && key != "--max-size" && key != "--max-time" && key != "--quality" && key != "--max-fps" && key != "--hls-type" && key != "--codec" && key != "--auth" && key != "--header") { error = "Unknown option; use CAPTURE /? for help."; break; }
             if (!cmd->FindCommand(++i, value) || value.empty()) { error = "Missing option value."; break; }
             if (key == "--output") options.output = value;
             else if (key == "--auth") options.auth = value;
@@ -10210,7 +10211,10 @@ public:
                     errno = 0;
                     const unsigned long long n = strtoull(value.c_str(), &end, 10);
                     if (errno == ERANGE) { error = "Numeric option is too large."; break; }
-                    if (key == "--quality") {
+                    if (key == "--max-fps") {
+                        if (*end || n < 5 || n > 240) { error = "--max-fps must be 5..240."; break; }
+                        options.hls = true; options.max_fps = (unsigned)n;
+                    } else if (key == "--quality") {
                         if (*end || n < 1 || n > 100) { error = "--quality must be 1..100."; break; }
                         options.quality = (unsigned)n;
                     } else {

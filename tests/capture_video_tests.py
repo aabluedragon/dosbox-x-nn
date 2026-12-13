@@ -275,9 +275,9 @@ int 21h
     def test_hls_errors_stop_cleanly(self):
         result = self.fixture(self.root / "missing/index.m3u8", "ll", encoder="/no/such/ffmpeg", success=False)
         self.assertIn(b"Cannot start FFmpeg", result.stderr)
-        result = self.fixture(self.root / "size/index.m3u8", "standard", maximum=65536, success=False)
+        result = self.fixture(self.root / "size/index.m3u8", "standard", maximum=24576, success=False)
         self.assertIn(b"max-size", result.stderr)
-        self.assertTrue(all(p.stat().st_size <= 65536 for p in (self.root / "size").iterdir()))
+        self.assertTrue(all(p.stat().st_size <= 24576 for p in (self.root / "size").iterdir()))
 
     def test_closed_and_stalled_encoders_stop_without_sigpipe_or_hanging(self):
         result = self.fixture(self.root / "closed/index.m3u8", "ll", encoder="/bin/false", success=False)

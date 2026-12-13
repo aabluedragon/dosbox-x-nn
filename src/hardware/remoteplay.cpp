@@ -2104,6 +2104,7 @@ void Control_CaptureOption(const std::string &arg) {
     else if (name == "codec") control_capture.codec = value;
     else if (name == "header" && control_capture.headers.size() < 16) control_capture.headers.push_back(value);
     else if (name == "hide-commands") control_capture.hide_commands = value != "off";
+    else if (name == "fps") control_capture.max_fps = (unsigned)std::min(std::max(strtol(value.c_str(),NULL,10),0L),240L);
     else if (name == "quality") control_capture.quality = (unsigned)std::min(std::max(strtol(value.c_str(),NULL,10),0L),100L);
     else if (name == "ffmpeg" && !value.empty()) control_capture.ffmpeg = value;
     else if (name == "curl" && !value.empty()) control_capture.curl = value;

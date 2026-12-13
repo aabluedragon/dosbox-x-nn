@@ -14,6 +14,7 @@ struct CaptureVideoOptions {
     bool hls = false;
     bool hide_commands = false; // Mask DOS text screens in the outgoing capture only
     std::string hls_type = "standard";
+    unsigned max_fps = 0; // HLS: at most about this many frames a second (0 = the video mode's own rate)
     std::string codec = "av1"; // HLS picture format: av1 (FFmpeg's libsvtav1) or hevc (libx265). No H.264.
     std::string auth; // HTTP Basic username:password, never included in status/logs
     std::vector<std::string> headers; // Repeatable HTTP headers, also kept out of logs

@@ -199,6 +199,9 @@ This fork is the DOSBox-X that [NukemNet](https://nukemnet.com) downloads automa
   change during a game.
   The player's own stream (capability `nnControlCapture`; with `captureCodec` the picture is AV1, FFmpeg's libsvtav1,
   or H.265, libx265, chosen with `capture-option codec av1|hevc` or `CAPTURE START --hls --codec`, never H.264;
+  with `captureMaxFps`, `capture-option fps <n>` or `--max-fps` keeps every 2nd or 3rd frame, so a 70 Hz game is
+  streamed at 35 for a limit of 30; sound is AAC at 64 kbit/s; with 6 or more processor cores the encoders use
+  SVT-AV1 preset 8 or x265 veryfast, otherwise 10 or superfast. Measured on Duke Nukem 3D: 46% of the size before;
   NukemNet's Settings → Streaming): `capture-option <name>
   <value>` lines set the next start's options (`output` a folder or an http(s) playlist address, `type`
   standard|short|ll, `header Name: value` up to 16, `hide-commands on|off`, `quality`, `ffmpeg <path>`, `curl

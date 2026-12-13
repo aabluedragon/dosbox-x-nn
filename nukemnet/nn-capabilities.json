@@ -34,5 +34,6 @@
   "streamnetViewerFiles": true,
   "captureHlsType": true,
   "nnControlCapture": true,
-  "captureCodec": true
+  "captureCodec": true,
+  "captureMaxFps": true
 }
