@@ -2029,7 +2029,7 @@ int Host_KeepaliveThread(void *) {
  *                           server's own) plays copy <copy> (1 = the first) from the next frame start the machines can
  *                           be handed over at; whoever played it gets a free copy (STREAMNET_RollbackSeat)
  *   capture-option <name> <value>   for the next "capture start": output <path or http(s) URL>, type standard|short|ll,
- *                           header <Name: value> (repeat for more), hide-commands on|off, quality 1..100,
+ *                           codec av1|hevc, header <Name: value> (repeat for more), hide-commands on|off, quality 1..100,
  *                           ffmpeg <path>, curl <path>
  *   capture start|stop|status <id>  the player's own HLS stream (CAPTURE START --hls with those options; secure mode
  *                           does not refuse it, see CAPTURE_CommandStart); answers "capture <id> ok <status>" or
@@ -2101,6 +2101,7 @@ void Control_CaptureOption(const std::string &arg) {
     const std::string name = arg.substr(0,space), value = space == std::string::npos ? std::string() : arg.substr(space + 1);
     if (name == "output") control_capture.output = value;
     else if (name == "type") control_capture.hls_type = value;
+    else if (name == "codec") control_capture.codec = value;
     else if (name == "header" && control_capture.headers.size() < 16) control_capture.headers.push_back(value);
     else if (name == "hide-commands") control_capture.hide_commands = value != "off";
     else if (name == "quality") control_capture.quality = (unsigned)std::min(std::max(strtol(value.c_str(),NULL,10),0L),100L);

@@ -63,7 +63,7 @@ does not consume the limit. Omit either limit for unlimited capture.
 
 --quality accepts 1..100. AVI's ZMBV codec is always lossless: this controls zlib
 compression effort (1 = fastest/larger; 100 = slower/smaller). Its default remains
-level 4. In HLS it controls H.264 image quality (higher = better/larger, mapped to
+level 4. In HLS it controls AV1/H.265 image quality (higher = better/larger, mapped to
 CRF 40..10); the default is CRF 23. Recording commands do not show completion
 dialogs and restore the previous capture settings on stop. Host-file capture is
 disabled in secure mode and StreamNet's locked-down guest copies.
@@ -80,7 +80,7 @@ HLS output
 set; NukemNet sets it from its Settings -> Streaming). --hls-type also selects
 HLS and overrides that setting. Types:
 
-  standard  H.264/AAC fragmented MP4, approximately 6-second segments.
+  standard  AV1 or H.265 with AAC, fragmented MP4, approximately 6-second segments.
   short     Short-segment/tuned HLS, approximately 1-second segments and
             low-delay encoding without B frames.
   ll        Low-Latency HLS: approximately 2-second parent segments, real CMAF
@@ -125,8 +125,10 @@ determine actual end-to-end delay; choosing ll does not guarantee a latency.
 The protocol's optional server features are described in the HTTP Live Streaming
 2nd Edition draft: https://datatracker.ietf.org/doc/html/draft-pantos-hls-rfc8216bis
 
-HLS requires an FFmpeg executable with libx264 and AAC encoding. HTTP/HTTPS also
-requires curl. They may be on PATH or selected with --ffmpeg PATH / --curl PATH.
+HLS requires an FFmpeg executable with libsvtav1 (AV1, the default) or libx265
+(H.265, --codec hevc) and AAC encoding. HTTP/HTTPS also requires curl. They are
+found on the host's PATH, or named by the host environment variables
+NN_CAPTURE_FFMPEG and NN_CAPTURE_CURL; a DOS command cannot choose them.
 No FFmpeg libraries need to be linked into DOSBox-X. Helpers are launched without
 a command shell. Avoid putting passwords in shared batch files; as with other
 command-line tools, helper arguments can be visible to local process inspectors.

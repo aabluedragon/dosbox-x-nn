@@ -7560,7 +7560,19 @@ void STREAMNET_RollbackTick(void) {
 static std::string RB_Fingerprint(void) {
     std::string fp;
     char buf[96];
-    snprintf(buf,sizeof(buf),"timing=portable-f64 snapshot=1");
+    /* The emulated FPU: builds with the x87 core compute in the host's 80-bit registers, the others in the
+     * compiler's double or long double, and their results differ in the last bits (Quake and the like). */
+#if C_FPU_X86
+    const char *fpu = "x87";
+#else
+    const char *fpu = "soft";
+#endif
+#if defined(HAS_LONG_DOUBLE)
+    const unsigned fpu_bits = (unsigned)LDBL_MANT_DIG;
+#else
+    const unsigned fpu_bits = (unsigned)DBL_MANT_DIG;
+#endif
+    snprintf(buf,sizeof(buf),"timing=portable-f64 snapshot=1 fpu=%s/%u", fpu, fpu_bits);
     fp += buf;
     struct Key { const char *section, *name; };
     static const Key keys[] = {

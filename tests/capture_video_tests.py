@@ -210,7 +210,7 @@ int 21h
         self.assertTrue(manifest.startswith("#EXTM3U\n"))
         self.assertIn("#EXT-X-ENDLIST", manifest)
         info = probe(path)
-        self.assertEqual({s["codec_name"] for s in info["streams"]}, {"h264", "aac"})
+        self.assertEqual({s["codec_name"] for s in info["streams"]}, {"av1", "aac"})
         self.assertGreater(float(info["format"]["duration"]), minimum_duration)
         run(["ffmpeg", "-v", "error", "-i", path, "-f", "null", "-"])
         if kind == "ll":
@@ -288,7 +288,7 @@ int 21h
                            f"open({str(pidfile)!r},'w').write(str(os.getpid()))\ntime.sleep(60)\n")
         encoder.chmod(0o755)
         result = self.fixture(self.root / "stalled/index.m3u8", "ll", encoder=str(encoder), success=False)
-        self.assertIn(b"queue limit", result.stderr)
+        self.assertIn(b"cannot keep up", result.stderr)
         with self.assertRaises(ProcessLookupError):
             os.kill(int(pidfile.read_text()), 0)
 

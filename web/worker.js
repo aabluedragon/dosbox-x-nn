@@ -126,6 +126,9 @@ onmessage = (e) => {
         let value;
         if(m.action==='start'){
           const o=m.options||{},values=[o.output||'hls/index.m3u8',o.type||'standard',o.auth||'',(o.headers||[]).join('\n')];
+          // A recording of the whole stream next to the playlist (NukemNet's server): a plain file name.
+          Module.nnHls.recording=typeof o.recording==='string'&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.m3u8$/.test(o.recording)?o.recording:null;
+          Module.nnHls.codec=o.codec==='hevc'?'hevc':'av1';
           if(values.some(v=>typeof v!=='string'||v.includes('\0')))throw Error('Invalid HLS option.');
           const bytes=values.map(v=>new TextEncoder().encode(v+'\0'));
           if(bytes.reduce((n,b)=>n+b.length,0)>65536)throw Error('HLS options are too long.');

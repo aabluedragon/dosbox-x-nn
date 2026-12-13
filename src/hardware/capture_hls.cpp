@@ -87,6 +87,9 @@ extern char **environ;
 #endif
 
 namespace {
+// The same picture quality as x264 (ultrafast) at a CRF, measured on a 640x480 game in motion (SSIM): SVT-AV1 preset 10
+// at CRF + 14 is 57% of its size, x265 superfast at CRF - 1 is 68%.
+const int CRF_AV1 = 14, CRF_HEVC = -1;
 using Bytes = std::vector<uint8_t>;
 using Clock = std::chrono::steady_clock;
 
@@ -123,8 +126,18 @@ public:
         HANDLE null = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
         STARTUPINFOA si = {}; si.cb = sizeof(si); si.dwFlags = STARTF_USESTDHANDLES;
         si.hStdInput = in_read; si.hStdOutput = out_write; si.hStdError = null;
+        // A bare program name is looked for on the PATH only: CreateProcess would first take one from the current
+        // folder, which is the game's, so a game folder could bring its own "ffmpeg.exe" or "curl.exe".
+        std::vector<std::string> resolved(args);
+        if (!resolved.empty() && resolved[0].find_first_of("\\/:") == std::string::npos) {
+            char found[MAX_PATH * 2] = {};
+            const char *path = getenv("PATH");
+            const DWORD n = path != nullptr ? SearchPathA(path, resolved[0].c_str(), ".exe", sizeof(found), found, nullptr) : 0;
+            if (n == 0 || n >= sizeof(found)) { CloseHandle(in_read); CloseHandle(out_write); CloseHandle(null); closeInput(); closeOutput(); return false; }
+            resolved[0] = found;
+        }
         std::string command;
-        for (const auto &arg : args) { if (!command.empty()) command += ' '; command += quote(arg); }
+        for (const auto &arg : resolved) { if (!command.empty()) command += ' '; command += quote(arg); }
         std::vector<char> line(command.begin(), command.end()); line.push_back(0);
         PROCESS_INFORMATION pi = {};
         const bool ok = CreateProcessA(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi) != 0;
@@ -318,8 +331,11 @@ class HLS {
     bool enqueue(Bytes b) {
         std::lock_guard<std::mutex> lock(mutex);
         if (failed || ending) return false;
-        if (queued + b.size() > 32u * 1024u * 1024u) {
-            error = "HLS encoder/upload cannot keep up (32 MiB queue limit)."; failed = true; changed.notify_all(); encoder.terminate(); return false;
+        // Room for about 3 seconds of raw frames (at least 32 MiB, at most 512 MiB): AV1 and H.265 encoders take frames
+        // in bursts, and a busy computer can hold FFmpeg up for a moment (640x400 at 70 Hz is 54 MB a second).
+        const size_t limit = (size_t)std::min<uint64_t>(512u * 1024u * 1024u, std::max<uint64_t>(32u * 1024u * 1024u, (uint64_t)(double(width) * height * 3 * fps * 3)));
+        if (queued + b.size() > limit) {
+            error = "HLS encoder/upload cannot keep up (3 seconds of frames are waiting)."; failed = true; changed.notify_all(); encoder.terminate(); return false;
         }
         queued += b.size(); queue.push_back(std::move(b)); changed.notify_one(); return true;
     }
@@ -487,7 +503,7 @@ class HLS {
         }
         if (!failed) {
             if (!fragment.empty()) fail("Encoder ended inside an MP4 fragment.");
-            else if (segments.empty() && segment.empty()) fail("Encoder produced no media (check FFmpeg and libx264 support).");
+            else if (segments.empty() && segment.empty()) fail("Encoder produced no media (FFmpeg needs libsvtav1 for AV1, libx265 for H.265).");
             else if (finishSegment()) manifest(true);
         }
         reader_done = true;
@@ -562,19 +578,31 @@ public:
             const double fragment_time = std::ceil(fps * 0.18) / fps;
             part_time = fragment_time + 1024.0 / audio_rate + 0.001;
             const unsigned gop = (std::max)(1u, (unsigned)std::lround(fps * segment_time));
-            const unsigned crf = options.quality ? 40 - (options.quality * 30 / 100) : 23;
+            // Quality 1..100 on x264's CRF scale (40 down to 10; 23 without one), moved to each encoder's own scale so
+            // that the picture looks about the same: x265 CRF + CRF_HEVC, SVT-AV1 CRF + CRF_AV1.
+            const int crf = options.quality ? 40 - (int)(options.quality * 30 / 100) : 23;
             const unsigned fragment_us = (unsigned)((options.hls_type == "ll" ? fragment_time : segment_time) * 1000000);
+            const std::string keyint = std::to_string(gop);
             std::vector<std::string> args = {
                 options.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
                 "-probesize", "32", "-analyzeduration", "0", "-f", "avi", "-i", "pipe:0",
-                "-map", "0:v:0", "-map", "0:a:0", "-c:v", "libx264",
-                "-preset", "ultrafast", "-tune", "zerolatency", "-crf", std::to_string(crf),
-                "-pix_fmt", "yuv420p", "-g", std::to_string(gop),
-                "-keyint_min", std::to_string(gop), "-sc_threshold", "0",
-                "-c:a", "aac", "-b:a", "128k", "-f", "mp4",
+                "-map", "0:v:0", "-map", "0:a:0"
+            };
+            const std::vector<std::string> video = options.codec == "hevc" ? std::vector<std::string>{
+                "-c:v", "libx265", "-preset", "superfast", "-tune", "zerolatency", "-crf", std::to_string(crf + CRF_HEVC),
+                "-tag:v", "hvc1", "-x265-params", "keyint=" + keyint + ":min-keyint=" + keyint + ":scenecut=0:log-level=error"
+            } : std::vector<std::string>{
+                "-c:v", "libsvtav1", "-preset", "10", "-crf", std::to_string(crf + CRF_AV1),
+                "-svtav1-params", "tune=0:scd=0:keyint=" + keyint
+            };
+            args.insert(args.end(), video.begin(), video.end());
+            const std::vector<std::string> rest = {
+                "-pix_fmt", "yuv420p", "-g", keyint,
+                "-c:a", "aac", "-b:a", "96k", "-f", "mp4",
                 "-movflags", "empty_moov+default_base_moof+frag_keyframe+skip_trailer+cmaf",
                 "-frag_duration", std::to_string(fragment_us), "-flush_packets", "1", "pipe:1"
             };
+            args.insert(args.end(), rest.begin(), rest.end());
             if (!encoder.start(args)) { fail("Cannot start FFmpeg; install FFmpeg or set --ffmpeg."); return false; }
             writer = std::thread([this]() {
                 blockPipeSignal();
@@ -586,7 +614,7 @@ public:
                         if (failed || (ending && queue.empty())) break;
                         bytes = std::move(queue.front()); queue.pop_front(); queued -= bytes.size();
                     }
-                    if (!encoder.write(bytes)) { if (!failed) fail("HLS encoder closed its input (check FFmpeg/libx264 support)."); break; }
+                    if (!encoder.write(bytes)) { if (!failed) fail("HLS encoder closed its input (FFmpeg needs libsvtav1 for AV1, libx265 for H.265)."); break; }
                 }
                 encoder.closeInput(); writer_done = true;
             });

@@ -4,14 +4,14 @@ This fork is the DOSBox-X that [NukemNet](https://nukemnet.com) downloads automa
 
 - `CAPTURE START|STOP|STATUS` controls video/audio recording from DOS. Optional
   `--output`, `--max-size`, `--max-time` and `--quality` configure AVI capture.
-  `--hls-type standard|short|ll` creates H.264/AAC HLS, including CMAF partial
+  `--hls-type standard|short|ll` creates AV1 or H.265 (`--codec`) with AAC HLS, including CMAF partial
   segments for LL-HLS (without `--hls-type`, `--hls` uses `[dosbox] capture hls
   type`, standard by default; NukemNet sets it from Settings → Streaming, capability
   `captureHlsType`), on the host filesystem or through HTTP/HTTPS PUT with
   `--auth user:password` and repeatable `--header "Key: Value"` options.
   `--hide-commands` masks outgoing DOS text screens; `CAPTURE HIDE-COMMANDS
   ON|OFF` changes it during a stream. Native HLS requires FFmpeg; native uploads
-  also require curl. The WASM frontend has browser H.264/AAC encoding and the
+  also require curl. The WASM frontend has browser AV1 or H.265 with AAC encoding and the
   same privacy toggle, with no external helper. See [web/HLS.md](../web/HLS.md) and
   [README.video](../README.video) for syntax, dependencies and origin requirements.
 
@@ -197,7 +197,9 @@ This fork is the DOSBox-X that [NukemNet](https://nukemnet.com) downloads automa
   `block <name> [name...]` (capability `streamnetBlockKeysLive`) replaces `[streamnet] block keys` at once, while the
   game runs (`block none`: no key); NukemNet sends it to the copies that serve viewers when the room's "Blocked keys"
   change during a game.
-  The player's own stream (capability `nnControlCapture`; NukemNet's Settings → Streaming): `capture-option <name>
+  The player's own stream (capability `nnControlCapture`; with `captureCodec` the picture is AV1, FFmpeg's libsvtav1,
+  or H.265, libx265, chosen with `capture-option codec av1|hevc` or `CAPTURE START --hls --codec`, never H.264;
+  NukemNet's Settings → Streaming): `capture-option <name>
   <value>` lines set the next start's options (`output` a folder or an http(s) playlist address, `type`
   standard|short|ll, `header Name: value` up to 16, `hide-commands on|off`, `quality`, `ffmpeg <path>`, `curl
   <path>`), then `capture start|stop|status <id>` answers `capture <id> ok <status>` or `capture <id> error <why>`

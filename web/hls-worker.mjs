@@ -1,17 +1,20 @@
-/* Browser H.264/AAC encoding runs separately from the DOS VM. GPL-2.0-or-later. */
+/* Browser AV1 (or H.265)/AAC encoding runs separately from the DOS VM. GPL-2.0-or-later. */
 import {Output,NullTarget,Mp4OutputFormat,CmafOutputFormat,VideoSampleSource,VideoSample,AudioSampleSource,AudioSample,canEncodeVideo,canEncodeAudio} from './vendor/mediabunny.mjs';
 import {HlsPublisher,HlsSegments,joinBytes} from './hls-publisher.mjs';
 import {videoClock,fragmentVideoTime} from './mp4-clock.mjs';
 let output,video,audio,publisher,segments,canvas,ctx,source,sourceCtx,endTime=0,stopped=false,frameCount=0,gop=30,ready=Promise.resolve(),videoChain=Promise.resolve(),audioChain=Promise.resolve();
 function fail(error){if(stopped)return;stopped=true;void output?.cancel().catch(()=>{});postMessage({type:'error',message:'HLS encoding/output failed. Check codec support, destination, CORS and authentication.'});}
 async function start(options,directory){
-  if(!await canEncodeVideo('avc',{width:640,height:400}))throw Error('H.264 encoding is unavailable in this browser.');
+  // AV1 unless H.265 is asked for; whichever this browser cannot encode, the other stands in. No H.264.
+  const wanted=options.codec==='hevc'?'hevc':'av1',other=wanted==='av1'?'hevc':'av1';
+  const codec=await canEncodeVideo(wanted,{width:640,height:400})?wanted:await canEncodeVideo(other,{width:640,height:400})?other:null;
+  if(!codec)throw Error('AV1 and H.265 encoding are unavailable in this browser.');
   if(!await canEncodeAudio('aac',{sampleRate:44100,numberOfChannels:2})){
     const {registerAacEncoder}=await import('./vendor/aac-encoder.mjs');registerAacEncoder();
   }
   let published=false;
   publisher=new HlsPublisher(options,{directory,onError:fail,onPublish:name=>{if(!published&&name===publisher.location.playlist){published=true;postMessage({type:'publishing'});}}});await publisher.prepare();
-  segments=new HlsSegments(publisher,options.type);gop=options.type==='ll'?6:options.type==='short'?30:180;
+  segments=new HlsSegments(publisher,options.type,44100,options.recording);gop=options.type==='ll'?6:options.type==='short'?30:180;
   let ftyp,moof,clock;
   const Format=options.type==='ll'?CmafOutputFormat:Mp4OutputFormat;
   output=new Output({target:new NullTarget(),...(options.type==='ll'?{initTarget:new NullTarget()}:{}),format:new Format({...(options.type==='ll'?{}:{fastStart:'fragmented'}),minimumFragmentDuration:options.type==='ll'?.199999:segments.duration-.000001,
@@ -20,8 +23,8 @@ async function start(options,directory){
     onMoof:data=>{moof=data;},
     onMdat:data=>{const time=fragmentVideoTime(moof,clock),bytes=joinBytes(moof,data);if(time===null)segments.tail(bytes);else segments.fragment(bytes,time);},
   })});
-  video=new VideoSampleSource({codec:'avc',bitrate:options.quality?500000+options.quality*45000:2500000,latencyMode:'realtime',keyFrameInterval:options.type==='ll'?.199999:segments.duration-.000001,hardwareAcceleration:'no-preference',sizeChangeBehavior:'deny',fullCodecString:'avc1.42001f'});
-  audio=new AudioSampleSource({codec:'aac',bitrate:128000});
+  video=new VideoSampleSource({codec,bitrate:Math.round((options.quality?500000+options.quality*45000:2500000)*.6),latencyMode:'realtime',keyFrameInterval:options.type==='ll'?.199999:segments.duration-.000001,hardwareAcceleration:'no-preference',sizeChangeBehavior:'deny'});
+  audio=new AudioSampleSource({codec:'aac',bitrate:96000});
   output.addVideoTrack(video,{frameRate:30});output.addAudioTrack(audio);
   await output.start();postMessage({type:'ready'});
 }

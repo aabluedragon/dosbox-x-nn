@@ -10133,15 +10133,16 @@ class CAPTURE : public Program {
                  "  --max-size N      Maximum file/object bytes (K/M/G = powers of 1024)\n"
                  "  --max-time SEC    Stop after SEC seconds of recorded video\n"
                  "  --quality 1..100  AVI lossless compression effort / HLS image quality\n"
-                 "  --hls             Encode H.264/AAC HLS\n"
+                 "  --hls             Encode AV1/AAC HLS (or H.265, see --codec)\n"
+                 "  --codec CODEC     HLS picture format: av1 (default) or hevc\n"
                  "  --hls-type TYPE   standard (6s), short (1s), ll (2s + 0.2s parts);\n"
                  "                    default: [dosbox] capture hls type\n"
                  "  --auth USER:PASS  HTTP/HTTPS Basic authentication\n"
                  "  --header \"K: V\"  HTTP upload header; repeat for multiple headers\n"
                  "  --hide-commands   Mask DOS text screens in the HLS stream\n"
                  "  --show-commands   Include DOS text screens (default)\n"
-                 "  --ffmpeg PATH     FFmpeg executable (default: ffmpeg)\n"
-                 "  --curl PATH       Upload helper executable (default: curl)\n"
+                 "The host's FFmpeg and curl are found on its PATH, or named by the host\n"
+                 "environment variables NN_CAPTURE_FFMPEG and NN_CAPTURE_CURL.\n"
                  "Output uses the host filesystem (native) or browser storage (WASM).\n"
                  "Native HLS requires FFmpeg; native uploads also require curl.\n"
                  "HLS URLs receive HTTP PUT uploads. LL-HLS serving needs an appropriate\n"
@@ -10171,6 +10172,12 @@ public:
         }
         if (action != "START") { WriteOut("CAPTURE: expected START, STOP or STATUS.\n"); exit_status = 1; return; }
         CaptureVideoOptions options;
+        {   /* Which host programs run is never a DOS program's choice (a batch file could name any program on the
+             * player's computer): only the host's environment, or NukemNet's control channel, names them. */
+            const char *ffmpeg = getenv("NN_CAPTURE_FFMPEG"), *curl = getenv("NN_CAPTURE_CURL");
+            if (ffmpeg != NULL && *ffmpeg) options.ffmpeg = ffmpeg;
+            if (curl != NULL && *curl) options.curl = curl;
+        }
         {   /* the HLS type unless --hls-type gives one */
             Section_prop *sec = static_cast<Section_prop *>(control->GetSection("dosbox"));
             if (sec != NULL) options.hls_type = sec->Get_string("capture hls type");
@@ -10181,14 +10188,15 @@ public:
             for (auto &c : key) c = (char)tolower((unsigned char)c);
             if (key == "--hls") { options.hls = true; continue; }
             if (key == "--hide-commands" || key == "--show-commands") { options.hide_commands = key == "--hide-commands"; continue; }
-            if (key != "--output" && key != "--max-size" && key != "--max-time" && key != "--quality" && key != "--hls-type" && key != "--auth" && key != "--header" && key != "--ffmpeg" && key != "--curl") { error = "Unknown option; use CAPTURE /? for help."; break; }
+            if (key != "--output" && key != "--max-size" && key != "--max-time" && key != "--quality" && key != "--hls-type" && key != "--codec" && key != "--auth" && key != "--header") { error = "Unknown option; use CAPTURE /? for help."; break; }
             if (!cmd->FindCommand(++i, value) || value.empty()) { error = "Missing option value."; break; }
             if (key == "--output") options.output = value;
             else if (key == "--auth") options.auth = value;
             else if (key == "--header") options.headers.push_back(value);
-            else if (key == "--ffmpeg") options.ffmpeg = value;
-            else if (key == "--curl") options.curl = value;
-            else if (key == "--hls-type") {
+            else if (key == "--codec") {
+                for (auto &c : value) c = (char)tolower((unsigned char)c);
+                options.hls = true; options.codec = value;
+            } else if (key == "--hls-type") {
                 for (auto &c : value) c = (char)tolower((unsigned char)c);
                 options.hls = true; options.hls_type = value;
             } else {

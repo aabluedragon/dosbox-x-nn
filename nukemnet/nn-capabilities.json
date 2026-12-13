@@ -33,5 +33,6 @@
   "rollbackNetForceFiles": true,
   "streamnetViewerFiles": true,
   "captureHlsType": true,
-  "nnControlCapture": true
+  "nnControlCapture": true,
+  "captureCodec": true
 }

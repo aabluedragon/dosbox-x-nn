@@ -21,7 +21,7 @@ self.createHlsBridge = function(Module) {
         else if(m.type==='stopped'){bridge.finishing=false;bridge.worker.terminate();bridge.worker=null;notify('stopped','HLS stopped and finalized.');}
       };
       bridge.worker.onerror=()=>fail('HLS encoder worker failed.');
-      bridge.worker.postMessage({type:'start',options,directory:bridge.directory});notify('starting','Starting HLS encoder…');return true;
+      bridge.worker.postMessage({type:'start',options:{...options,recording:bridge.recording||undefined,codec:bridge.codec||'av1'},directory:bridge.directory});notify('starting','Starting HLS encoder…');return true;
     }catch{fail('Could not start the browser HLS encoder.');return false;}
   };
   bridge.stop=()=>{if(!bridge.active)return;bridge.active=false;bridge.finishing=true;bridge.worker?.postMessage({type:'stop'});notify('stopping','Finalizing HLS…');};

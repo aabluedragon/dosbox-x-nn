@@ -427,6 +427,7 @@ bool CAPTURE_CommandStart(const CaptureVideoOptions &options, std::string &error
     if (options.quality > 100 || !std::isfinite(options.max_seconds) || options.max_seconds < 0) { error = "Invalid capture limits or quality."; return false; }
     if (options.hide_commands && !options.hls) { error = "--hide-commands requires HLS output."; return false; }
     if (options.hls_type != "standard" && options.hls_type != "short" && options.hls_type != "ll") { error = "HLS type must be standard, short or ll."; return false; }
+    if (options.codec != "av1" && options.codec != "hevc") { error = "HLS codec must be av1 or hevc."; return false; }
     const bool remote_output = options.output.compare(0, 7, "http://") == 0 || options.output.compare(0, 8, "https://") == 0;
     if (options.hls && options.output.find("://") != std::string::npos && !remote_output) { error = "HLS uploads support only HTTP and HTTPS."; return false; }
     if (!options.auth.empty() && !remote_output) { error = "--auth requires an HTTP or HTTPS HLS output."; return false; }

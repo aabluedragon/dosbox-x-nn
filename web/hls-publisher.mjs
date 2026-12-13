@@ -96,11 +96,14 @@ export class HlsPublisher {
 }
 
 export class HlsSegments {
-  constructor(publisher,type='standard',sampleRate=44100){
+  // recording: also write a playlist of every segment under this name (EVENT every 10 s of video, VOD at the end),
+  // so the stream can be watched again from its start; no segment is removed then.
+  constructor(publisher,type='standard',sampleRate=44100,recording=null){
     if(!['standard','short','ll'].includes(type))throw Error('Unknown HLS type.');
     this.publisher=publisher;this.type=type;this.duration=type==='standard'?6:type==='short'?1:2;
     this.partTarget=.2+1024/sampleRate+.002;this.prefix='capture-'+crypto.randomUUID();this.initName=this.prefix+'-init.mp4';
     this.retired=[];this.segments=[];this.parts=[];this.current=[];this.currentDuration=0;this.sequence=0;this.partSequence=0;this.last=null;this.lastTime=0;
+    this.recording=recording;this.recorded=[];this.recordedTime=0;this.recordedUntil=0;
   }
   init(bytes){this.publisher.put(this.initName,bytes);}
   fragment(bytes,timestamp){
@@ -118,6 +121,7 @@ export class HlsSegments {
     }
     const completed=this.currentDuration>=this.duration-.00001;
     if(completed)this.finishSegment();
+    if(completed&&this.recording&&this.recordedTime-this.recordedUntil>=10)this.record(false);
     // Keep an in-progress parent at the live edge. Without it, part-based
     // players can reload the preceding parent's last part at each boundary.
     if(this.type==='ll'&&(completed||!this.segments.length))return;
@@ -128,9 +132,18 @@ export class HlsSegments {
     const name=this.prefix+'-segment-'+(this.sequence++)+'.m4s';
     this.publisher.put(name,joinBytes(...this.current));
     this.segments.push({name,duration:this.currentDuration,parts:this.parts,sequence:this.sequence-1});
+    if(this.recording){this.recorded.push({name,duration:this.currentDuration});this.recordedTime+=this.currentDuration;}
     this.current=[];this.parts=[];this.currentDuration=0;
     if(this.segments.length>6)this.retired.push(this.segments.shift());
-    if(this.retired.length>6){const old=this.retired.shift();this.publisher.remove(old.name);for(const p of old.parts)this.publisher.remove(p.name);}
+    if(this.retired.length>6&&!this.recording){const old=this.retired.shift();this.publisher.remove(old.name);for(const p of old.parts)this.publisher.remove(p.name);}
+  }
+  record(ended){
+    if(!this.recorded.length)return;
+    this.recordedUntil=this.recordedTime;
+    let out='#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:'+Math.max(this.duration,Math.round(this.recorded.reduce((n,s)=>Math.max(n,s.duration),0)))+'\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:'+(ended?'VOD':'EVENT')+'\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MAP:URI="'+this.initName+'"\n';
+    for(const s of this.recorded)out+='#EXTINF:'+s.duration.toFixed(6)+',\n'+s.name+'\n';
+    if(ended)out+='#EXT-X-ENDLIST\n';
+    this.publisher.put(this.recording,text.encode(out),'application/vnd.apple.mpegurl');
   }
   manifest(ended){
     let out='#EXTM3U\n#EXT-X-VERSION:'+(this.type==='ll'?9:7)+'\n#EXT-X-TARGETDURATION:'+this.duration+'\n#EXT-X-MEDIA-SEQUENCE:'+(this.segments[0]?.sequence??this.sequence)+'\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MAP:URI="'+this.initName+'"\n';
@@ -147,6 +160,6 @@ export class HlsSegments {
   async finish(endTime){
     if(!this.last&&!this.segments.length&&!this.current.length){await this.publisher.drain();return;}
     if(this.last){this.append(this.last,Math.max(.001,endTime-this.lastTime));this.last=null;}
-    this.finishSegment();this.manifest(true);await this.publisher.drain();
+    this.finishSegment();this.manifest(true);if(this.recording)this.record(true);await this.publisher.drain();
   }
 }
