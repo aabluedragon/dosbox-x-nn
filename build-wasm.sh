@@ -54,7 +54,7 @@ LINKFLAGS="-O3 -flto -msimd128 --profiling-funcs -sALLOW_TABLE_GROWTH $FLAGS \
              -s ERROR_ON_UNDEFINED_SYMBOLS=0"
 # Network snapshots can temporarily need more space than ordinary gameplay.
 # Include link settings in the fingerprint so heap changes take effect too.
-SIGNATURE="$FLAGS|$LINKFLAGS|capture-v1"
+SIGNATURE="$FLAGS|$LINKFLAGS|capture-v1|full-cpu-core-v1"
 if [ ! -f Makefile ] || [ "$(cat .nn-build-flags 2>/dev/null || true)" != "$SIGNATURE" ]; then
     CC=emcc CXX=em++ LD=emcc LD_CXX=em++ AR=emar RANLIB=emranlib \
     CFLAGS="$FLAGS" CXXFLAGS="$FLAGS" \

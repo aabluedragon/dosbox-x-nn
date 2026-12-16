@@ -233,8 +233,8 @@ unsigned int CPU_PrefetchQueueSize=0;
 void CPU_Core_Normal_Init(void);
 #if !defined(C_EMSCRIPTEN)
 void CPU_Core_Simple_Init(void);
-void CPU_Core_Full_Init(void);
 #endif
+void CPU_Core_Full_Init(void);
 #if (C_DYNAMIC_X86)
 void CPU_Core_Dyn_X86_Init(void);
 void CPU_Core_Dyn_X86_Cache_Init(bool enable_cache);
@@ -269,9 +269,12 @@ void menu_update_cputype(void) {
     if (!CPU_IsDynamicCore()) {
         allow_prefetch = true;
         allow_pre386 = true;
+        if (cpudecoder == &CPU_Core_Full_Run) {
+            allow_prefetch = false;
+            allow_pre386 = false;
+        }
 #if !defined(C_EMSCRIPTEN)
-        if ((cpudecoder == &CPU_Core_Full_Run) ||
-            (cpudecoder == &CPU_Core_Simple_Run)) {
+        if (cpudecoder == &CPU_Core_Simple_Run) {
             allow_prefetch = false;
             allow_pre386 = false;
         }
@@ -3684,9 +3687,9 @@ public:
 
 		/* Init the cpu cores */
 		CPU_Core_Normal_Init();
+		CPU_Core_Full_Init();
 #if !defined(C_EMSCRIPTEN)
 		CPU_Core_Simple_Init();
-		CPU_Core_Full_Init();
 #endif
 #if (C_DYNAMIC_X86)
 		CPU_Core_Dyn_X86_Init();
@@ -3927,11 +3930,7 @@ public:
 			cpudecoder=&CPU_Core_Simple_Run;
 #endif
 		} else if (core == "full") {
-#if defined(C_EMSCRIPTEN)
-			cpudecoder=&CPU_Core_Normal_Run;
-#else
 			cpudecoder=&CPU_Core_Full_Run;
-#endif
 		} else if (core == "auto") {
 			cpudecoder=&CPU_Core_Normal_Run;
 			CPU_AutoDetermineMode|=CPU_AUTODETERMINE_CORE;
@@ -4471,9 +4470,9 @@ uint16_t CPU_FindDecoderType( CPU_Decoder *decoder )
 	else if( cpudecoder == &CPU_Core_Prefetch_Run ) decoder_idx = 1;
 #if !defined(C_EMSCRIPTEN)
 	else if( cpudecoder == &CPU_Core_Simple_Run ) decoder_idx = 2;
-	else if( cpudecoder == &CPU_Core_Full_Run ) decoder_idx = 3;
 	else if( cpudecoder == &CPU_Core_Normal_Trap_Run ) decoder_idx = 100;
 #endif
+	else if( cpudecoder == &CPU_Core_Full_Run ) decoder_idx = 3;
 #if C_DYNAMIC_X86
 	else if( cpudecoder == &CPU_Core_Dyn_X86_Run ) decoder_idx = 4;
 #endif
@@ -4501,8 +4500,8 @@ CPU_Decoder* CPU_IndexDecoderType(uint16_t decoder_idx)
 	    case 1: return &CPU_Core_Prefetch_Run;
 #if !defined(C_EMSCRIPTEN)
 	    case 2: return &CPU_Core_Simple_Run;
-	    case 3: return &CPU_Core_Full_Run;
 #endif
+	    case 3: return &CPU_Core_Full_Run;
 #if C_DYNAMIC_X86
 	    case 4: return &CPU_Core_Dyn_X86_Run;
 #endif
