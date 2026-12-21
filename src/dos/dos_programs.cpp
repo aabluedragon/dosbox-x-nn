@@ -1983,6 +1983,7 @@ int IDE_MatchCDROMDrive(char drv);
 #if defined(MACOSX) || defined(C_IOS)
 #define _DARWIN_C_SOURCE
 #endif
+#include <fcntl.h> /* fcntl() and FD_CLOEXEC: <sys/file.h> alone does not declare them on Emscripten's libc */
 #include <sys/file.h>
 #if defined(__linux__) && !defined(__GLIBC__)
 // musl libc does not need 64 suffix to work with files > 2 GiB
@@ -2010,6 +2011,12 @@ FILE * fopen_lock(const char * fname, const char * mode, bool &readonly) {
 #else
         retfile = fopen64(fname, fmode.c_str());
         if (retfile == NULL) {fmode.pop_back();readonly=true;goto next;} /* did you know fopen returns NULL if it cannot open the file? */
+
+        int fd = fileno(retfile);
+        int fdflags = fcntl(fd, F_GETFD);
+        if (fdflags >= 0)
+            fcntl(fd, F_SETFD, fdflags | FD_CLOEXEC); /* Prevent the file lock from being retained by child processes across exec(). */
+        
         int lock = flock(fileno(retfile), LOCK_EX | LOCK_NB); /* did you know fileno() assumes retfile != NULL and you will segfault if that is wrong? */
         if (lock < 0) {
             fclose(retfile); /* don't leak file handles on failure to flock() */
@@ -2027,6 +2034,7 @@ next:
                 wchar_t* wmode = new wchar_t[size];
                 mbstowcs (wmode, fmode.c_str(), size);
                 retfile = _wfopen(host_name, wmode);
+                delete[] wmode;
             }
         }
 #endif
@@ -7139,7 +7147,7 @@ class IMGMOUNT : public Program {
 			/* if the user attached the disk with IMGMOUNT, then clear the disk change signal.
 			 * some expect INT 13h calls to succeed right away while running within the DOSBox-X DOS environment,
 			 * including FS.COM on a booter copy of Microsoft Flight Simulator 2 */
-			if (driveIndex >= 0 && driveIndex <= 1)
+			if (driveIndex <= 1)
 				imageDiskChange[driveIndex] = false;
 
 			return true;

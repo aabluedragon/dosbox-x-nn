@@ -1,6 +1,6 @@
 :DOSBOX-X:LANGUAGE:German
 :DOSBOX-X:CODEPAGE:858
-:DOSBOX-X:VERSION:2026.10.01
+:DOSBOX-X:VERSION:2026.12.01
 :DOSBOX-X:REMARK:
 :PROGRAM_BOOT_BOOTING
 Starte von Laufwerk 
@@ -4718,4 +4718,21 @@ Save state corrupted! Program may not work.
 Saved screenshot to the file:
 
 %s
+.
+
+:SHELL_CMD_CHOICE_TIMEOUT_ERROR
+CHOICE: Incorrect timeout syntax. Expected form: Tc,nn or T:c,nn
+.
+
+:SHELL_CMD_CHOICE_SWITCH_ERROR
+CHOICE: Switch syntax is invalid. Expected form: /C[:]choices
+.
+
+:SHELL_CMD_CHOICE_DEFAULT_ERROR
+CHOICE: Your default choice is not one of the valid choices.
+.
+
+:SHELL_CMD_CHOICE_SYNTAX_ERROR
+Switch on command line is not valid. Expected form:
+    CHOICE [/C[:]choices] [/N] [/S] [/T[:]c,nn] [text]
 .

@@ -1,6 +1,6 @@
 :DOSBOX-X:LANGUAGE:Traditional Chinese
 :DOSBOX-X:CODEPAGE:950
-:DOSBOX-X:VERSION:2026.10.01
+:DOSBOX-X:VERSION:2026.12.01
 :DOSBOX-X:REMARK:設定好中文語言與字型後，就可以直接支援中文顯示和列印。國家和字碼頁選項可以留空，或設為「886,950」、「886,951」。
 :AUTOEXEC_CONFIGFILE_HELP
 區段中的指令行會在啟動時執行。
@@ -4513,4 +4513,21 @@ DOSBox-X 版本 %s (%s %s %s位元)%s
 .
 :HELP_ABOUT_HOMEPAGE
 DOSBox-X 首頁: %s
+.
+
+:SHELL_CMD_CHOICE_TIMEOUT_ERROR
+CHOICE: Incorrect timeout syntax. Expected form: Tc,nn or T:c,nn
+.
+
+:SHELL_CMD_CHOICE_SWITCH_ERROR
+CHOICE: Switch syntax is invalid. Expected form: /C[:]choices
+.
+
+:SHELL_CMD_CHOICE_DEFAULT_ERROR
+CHOICE: Your default choice is not one of the valid choices.
+.
+
+:SHELL_CMD_CHOICE_SYNTAX_ERROR
+Switch on command line is not valid. Expected form:
+    CHOICE [/C[:]choices] [/N] [/S] [/T[:]c,nn] [text]
 .

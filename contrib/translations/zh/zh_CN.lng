@@ -1,6 +1,6 @@
 :DOSBOX-X:LANGUAGE:Simplified Chinese
 :DOSBOX-X:CODEPAGE:936
-:DOSBOX-X:VERSION:2026.10.01
+:DOSBOX-X:VERSION:2026.12.01
 :DOSBOX-X:REMARK:配置完中文语言与字体后，就可以直接支持中文显示和打印。国家和代码页选项可以留空，或设为 “86,936”。
 :AUTOEXEC_CONFIGFILE_HELP
 Lines in this section will be run at startup.
@@ -4302,4 +4302,21 @@ Save state corrupted! Program may not work.
 Saved screenshot to the file:
 
 %s
+.
+
+:SHELL_CMD_CHOICE_TIMEOUT_ERROR
+CHOICE: Incorrect timeout syntax. Expected form: Tc,nn or T:c,nn
+.
+
+:SHELL_CMD_CHOICE_SWITCH_ERROR
+CHOICE: Switch syntax is invalid. Expected form: /C[:]choices
+.
+
+:SHELL_CMD_CHOICE_DEFAULT_ERROR
+CHOICE: Your default choice is not one of the valid choices.
+.
+
+:SHELL_CMD_CHOICE_SYNTAX_ERROR
+Switch on command line is not valid. Expected form:
+    CHOICE [/C[:]choices] [/N] [/S] [/T[:]c,nn] [text]
 .

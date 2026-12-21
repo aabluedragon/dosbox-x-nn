@@ -34,20 +34,22 @@
 #include "menu.h"
 #include "crc32.h"
 #include "remoteplay.h"
-#if defined(OSFREE)
+#include "drives.h"
+#if !defined(OSFREE)
 #include "exepack.h"
 #include "exepackv1.h"
 #include "exepackv2.h"
 #include "exepackv3.h"
 #include "exepackv4.h"
+#include "exepackv5.h"
 #endif
 
-#if defined(OSFREE)
+#if !defined(OSFREE)
 extern bool xms_init;
 extern bool a20_off_if_loading_low;
 #endif
 
-#if defined(OSFREE)
+#if !defined(OSFREE)
 Bitu XMS_EnableA20(bool enable);
 Bitu XMS_GetEnabledA20(void);
 #endif
@@ -95,7 +97,6 @@ unsigned int ENV_KEEPFREE = 83;
 
 void RDTSC_rebase();
 
-extern bool force_sfn;
 extern uint8_t ZDRIVE_NUM;
 extern void GFX_SetTitle(int32_t cycles, int frameskip, Bits timing, bool paused), menu_update_autocycle(void);
 void DOS_UpdatePSPName(void) {
@@ -116,6 +117,9 @@ void DOS_Terminate(uint16_t pspseg,bool tsr,uint8_t exitcode) {
 	
 	DOS_PSP curpsp(pspseg);
 	if (pspseg==curpsp.GetParent()) return;
+
+    if(!tsr) DriveManager::CloseSearches(pspseg);
+
 	/* the UTF-8 modes of the AMIS providers end with the process */
 	DOS_UTF8_ProcessEnded(pspseg);
 	DOS_UTF8Names_ProcessEnded(pspseg);
@@ -233,7 +237,7 @@ static bool MakeEnv(const char* name, uint16_t* segment) {
 		mem_writew(envwrite,1);
 		envwrite+=2;
 		char namebuf[DOS_PATHLENGTH];
-		if (DOS_Canonicalize(name,namebuf)) {
+		if (DOS_GetSFNPath(name, namebuf, false)) {
 			MEM_BlockWrite(envwrite,namebuf,(Bitu)(strlen(namebuf)+1));
 			return true;
 		} else return false;
@@ -405,14 +409,11 @@ bool DOS_Execute(const char* name, PhysPt block_pt, uint16_t flags) {
 	if (flags!=OVERLAY) {
 		/* Create an environment block */
 		envseg=block.exec.envseg;
-		force_sfn = true;
 		if (!MakeEnv(name,&envseg)) {
 			DOS_CloseFile(fhandle);
 			delete [] loadbuf;
-			force_sfn = false;
 			return false;
 		}
-		force_sfn = false;
 		uint16_t minsize;
 		/* Get Memory */		
 		DOS_AllocateMemory(&pspseg,&maxfree);
@@ -529,7 +530,7 @@ bool DOS_Execute(const char* name, PhysPt block_pt, uint16_t flags) {
 		}
 	}
 
-#if defined(OSFREE)
+#if !defined(OSFREE)
 	/* is this executable EXEPACK compressed (v1 check)? */
 	/* NTS: The reason for the "versions" is that I anticipate finding variations of EXEPACK in the wild
 	 *      depending on when the EXE was made and which version of the Microsoft linker was used, etc.
@@ -659,6 +660,32 @@ bool DOS_Execute(const char* name, PhysPt block_pt, uint16_t flags) {
 					pkvars.signature = 0x4252;
 
 					LOG(LOG_DOSMISC,LOG_DEBUG)("EXEPACK (variant 4) detected");
+				}
+			}
+			else if (head.initIP == sizeof(EXEPACKVARSv5) && memimagesize >= sizeof(EXEPACKv5) && memcmp(loadbuf,EXEPACKv5,sizeof(EXEPACKv5)) == 0) {
+				/* Variant seen in "Adlib test" */
+				if (exepack_handling == EXEPACK_NONE) {
+					LOG(LOG_DOSMISC,LOG_DEBUG)("EXEPACK (variant 5) detected, doing nothing");
+				}
+				else if (exepack_handling == EXEPACK_A20OFF) {
+					LOG(LOG_DOSMISC,LOG_DEBUG)("EXEPACK (variant 5) detected, switching off A20 gate");
+					XMS_EnableA20(false);
+				}
+				else {
+					MEM_BlockRead(RunningProgramLoadAddress+exepkstart-sizeof(EXEPACKVARSv5),&pkvars,sizeof(EXEPACKVARSv5));
+					pkvars.mem_start = (RunningProgramLoadAddress >> 4u);
+					MEM_BlockWrite(RunningProgramLoadAddress+exepkstart-sizeof(EXEPACKVARSv5),&pkvars,sizeof(EXEPACKVARSv5));
+					packed_len = exepkstart-sizeof(EXEPACKVARSv5);
+					exevarssz = sizeof(EXEPACKVARSv5);
+					exepacksz = sizeof(EXEPACKv5); /* EXEPACK code + "Packed File is Corrupt" */
+					relocofs = 0x127;
+					exepack = true;
+
+					/* the code below expects the v1 struct so convert in place. skip_len is missing so put it in place and move aside "RB" */
+					pkvars.skip_len = 1;
+					pkvars.signature = 0x4252;
+
+					LOG(LOG_DOSMISC,LOG_DEBUG)("EXEPACK (variant 5) detected");
 				}
 			}
 		}
@@ -924,7 +951,7 @@ bool DOS_Execute(const char* name, PhysPt block_pt, uint16_t flags) {
 		}
 	}
 
-#if defined(OSFREE)
+#if !defined(OSFREE)
 	if (a20_off_if_loading_low && pspseg < 0x1000 && xms_init && XMS_GetEnabledA20() && !(cpu.cr0 & CR0_PROTECTION)/*not protected/vm86 mode*/) {
 		LOG(LOG_EXEC,LOG_DEBUG)("Program is being loaded below 64KB, disabling A20 gate to try to avoid some common crashes");
 		XMS_EnableA20(false);

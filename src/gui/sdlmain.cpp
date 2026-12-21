@@ -1352,11 +1352,9 @@ std::string replaceNewlineWithEscaped(const std::string& input) {
         }
         else if (input[i] == '\n'){
             output += "\\n";   // '\n' needs to be replaced to "\\n" 
-            i++;
         }
         //else if (input[i] == '\"'){
         //    output += "\\\"";   // '"' needs to be replaced to "\\\"" 
-        //    i++;
         //}
         else {
             output += input[i];
@@ -1971,8 +1969,6 @@ SDL_Window* GFX_SetSDLWindowMode(uint16_t width, uint16_t height, SCREEN_TYPES s
 
         lastType = screenType;
         if (sdl.window) {
-            const uint32_t fs_flags =
-                SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP;
             saved_flags = SDL_GetWindowFlags(sdl.window);
             if(!(saved_flags & SDL_WINDOW_FULLSCREEN)) {
                 SDL_GetWindowPosition(sdl.window, &saved_x, &saved_y);
@@ -3784,7 +3780,9 @@ void GFX_EndUpdate(const uint16_t *changedLines) {
     }
 #endif
 
+#if (defined(MACOSX) && defined(C_SDL2) && C_METAL) || (C_DIRECT3D && defined(C_SDL2))
 switch_type:
+#endif
     switch (sdl.desktop.type)
     {
         case SCREEN_SURFACE:
@@ -5014,7 +5012,7 @@ void GFX_HandleVideoResize(int width, int height) {
     /* don't act if 3Dfx OpenGL emulation is active */
     if (Voodoo_OGL_Active()) {
 #if C_OPENGL
-        if (new_width == width && new_height == height) return;
+        if (new_width == static_cast<UINT32>(width) && new_height == static_cast<UINT32>(height)) return;
         new_width = width;
         new_height = height;
         voodoo_ogl_update_dimensions();
@@ -5050,8 +5048,8 @@ void GFX_HandleVideoResize(int width, int height) {
     else {
         UpdateWindowDimensions();
         if (window_was_maximized && !menu.maxwindow) {
-            userResizeWindowWidth = currentWindowWidth==sdl.surface->w?0:(unsigned int)currentWindowWidth;
-            userResizeWindowHeight = currentWindowHeight==sdl.surface->h?0:(unsigned int)currentWindowHeight;
+            userResizeWindowWidth = currentWindowWidth == static_cast<Bitu>(sdl.surface->w) ? 0 : static_cast<unsigned int>(currentWindowWidth);
+            userResizeWindowHeight = currentWindowHeight == static_cast<Bitu>(sdl.surface->h) ? 0 : static_cast<unsigned int>(currentWindowHeight);
         }
     }
 
@@ -6505,6 +6503,24 @@ void GFX_Events() {
 #if defined(WIN32) && !defined(HX_DOS)
         case SDL_SYSWMEVENT:
             switch( event.syswm.msg->msg.win.msg ) {
+                case WM_KEYDOWN:
+                    if(event.syswm.msg->msg.win.wParam == VK_CANCEL) { // Handle Ctrl+Break (VK_CANCEL) as Pause key
+                        SDL_Event key_event = {};
+                        key_event.type = SDL_KEYDOWN;
+                        key_event.key.keysym.scancode = SDL_SCANCODE_PAUSE;
+                        key_event.key.keysym.sym = SDLK_PAUSE;
+                        SDL_PushEvent(&key_event);
+                    }
+                    break;
+                case WM_KEYUP:
+                    if(event.syswm.msg->msg.win.wParam == VK_CANCEL) { // Handle Ctrl+Break (VK_CANCEL) as Pause key
+                        SDL_Event key_event = {};
+                        key_event.type = SDL_KEYUP;
+                        key_event.key.keysym.scancode = SDL_SCANCODE_PAUSE;
+                        key_event.key.keysym.sym = SDLK_PAUSE;
+                        SDL_PushEvent(&key_event);
+                    }
+                    break;
                 case WM_COMMAND:
                     MSG_WM_COMMAND_handle(/*&*/(*event.syswm.msg));
                     break;
@@ -6636,7 +6652,8 @@ void GFX_Events() {
                  * must not lower its priority, halve its emulated CPU or stop cycles=max from guessing. */
                 if (REMOTEPLAY_ServerRunning()) break;
                 SetPriority(sdl.priority.nofocus);
-                if( sdl.priority.nofocus != PRIORITY_LEVEL_PAUSE ) {
+                if (sdl.priority.nofocus != PRIORITY_LEVEL_PAUSE &&
+                    static_cast<Section_prop *>(control->GetSection("cpu"))->Get_bool("background throttle")) {
                     CPU_Enable_SkipAutoAdjust();
                 }
                 break;
@@ -7071,7 +7088,8 @@ void GFX_Events() {
                         /* A remote play host keeps its speed without focus (see the SDL2 handler). */
                         if (!REMOTEPLAY_ServerRunning()) {
                             SetPriority(sdl.priority.nofocus);
-                            if( sdl.priority.nofocus != PRIORITY_LEVEL_PAUSE ) {
+                            if (sdl.priority.nofocus != PRIORITY_LEVEL_PAUSE &&
+                                static_cast<Section_prop *>(control->GetSection("cpu"))->Get_bool("background throttle")) {
                                 CPU_Enable_SkipAutoAdjust();
                             }
                         }
@@ -9300,7 +9318,11 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
     configfile = "";
     exepath = GetDOSBoxXPath();
     std::string config_path = Cross::GetPlatformConfigDir();
+#if defined(LINUX)
+    std::string workdiropt = "noprompt";
+#else
     std::string workdiropt = "default";
+#endif
     std::string workdirdef = "";
     std::string res_path = Cross::GetPlatformResDir();
     std::string tmp = Cross::GetPlatformConfigName();
@@ -9438,6 +9460,32 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
         *  isatty() returns true even though STDIN/STDOUT/STDERR do not exist even if run from the command prompt. */
         if (control->opt_promptfolder < 0)
             control->opt_promptfolder = !default_config ? 1 : 0;
+#elif defined(LINUX)
+	/*
+         * Linux desktop applications should not require the user to select
+         * a working directory on startup.
+         *
+         * Preserve explicitly requested folder prompting, but don't prompt
+         * merely because the working directory option is "default", stdin
+         * is not a terminal, or the current directory is "/".
+         *
+         * Use the user's home directory when the inherited working directory
+         * is unavailable or is the filesystem root.
+         */
+        std::unique_ptr<char[]> cwd(new char[PATH_MAX]);
+
+        if (getcwd(cwd.get(), PATH_MAX) == nullptr ||
+            !strcmp(cwd.get(), "/")) {
+            const char *home = getenv("HOME");
+
+            if (home != nullptr && home[0] != '\0')
+                (void)chdir(home);
+        }
+
+        if (control->opt_promptfolder < 0)
+            control->opt_promptfolder =
+                (workdiropt == "autoprompt") ? 1 : 0;
+
 #else
         std::unique_ptr<char[]> cwd(new char[PATH_MAX]);
         if (control->opt_promptfolder < 0 && getcwd(cwd.get(), PATH_MAX) != nullptr)

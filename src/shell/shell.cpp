@@ -59,12 +59,15 @@ bool config_shell_prompt_start = false; // at start before running device driver
 bool config_shell_prompt_end = false; // at end after running device drivers
 
 bool shown_welcome = false;
+static bool stdin_redirected;              // status of redirection (false if not redirected)
+static bool stdout_redirected;             // status of redirection (false if not redirected)
 
 extern bool shell_keyboard_flush;
 extern bool dos_shell_running_program, mountwarning, winautorun;
 extern bool startcmd, startwait, startquiet, internal_program;
 extern bool addovl, addipx, addne2k, enableime, showdbcs;
 extern bool halfwidthkana, force_conversion, gbk, uselangcp, chinasea;
+extern bool ctrlbrk, DOS_BreakFlag, DOS_BreakConioFlag;
 extern int enablelfn, msgcodepage, lastmsgcp;
 extern uint16_t countryNo;
 extern unsigned int dosbox_shell_env_size;
@@ -104,6 +107,7 @@ void CALLBACK_DeAllocate(Bitu in), DOSBox_ConsolePauseWait();
 void GFX_SetTitle(int32_t cycles, int frameskip, Bits timing, bool paused);
 bool isDBCSCP(), InitCodePage(), isKanji1(uint8_t chr), shiftjis_lead_byte(int c), sdl_wait_on_error(), CheckDBCSCP(int32_t codepage), TTF_using(void);
 void makestdcp950table(), makeseacp951table();
+DOS_Device* DOS_GetCONDevice(void);
 
 #if defined(USE_TTF)
 void ttf_switch_on(bool ss = true), ttf_switch_off(bool ss = true);
@@ -458,6 +462,62 @@ Bitu DOS_Shell::GetRedirection(char *s, char **ifn, char **ofn, char **toc,bool 
 	return num;
 }
 
+DOS_COMMAND_TYPE DOS_Shell::DOS_GetCommandType(const char* command)
+{
+    if(!command || !*command) return DOS_COMMAND_NONE;
+
+    char name[DOS_PATHLENGTH];
+    safe_strncpy(name, command, sizeof(name));
+
+    /* Extract command name */
+    char* p = name;
+
+    if(*p == '"') {
+        p++;
+        char* end = strchr(p, '"');
+        if(!end) return DOS_COMMAND_NONE;
+        memmove(name, p, end - p);
+        name[end - p] = 0;
+    }
+    else {
+        p = strpbrk(name, " \t<>|");
+        if(p) *p = 0;
+    }
+
+    /* Check shell command */
+    DOS_COMMAND_TYPE cmd_type = DOS_IsShellCommand(name);
+    if(cmd_type == DOS_COMMAND_SHELL)
+        return cmd_type;
+    else if(cmd_type == DOS_COMMAND_CALL)
+        return DOS_COMMAND_BATCH;
+
+    /* Check extension */
+    char* ext = strrchr(name, '.');
+    if(ext) {
+        if(!strcasecmp(ext, ".BAT"))
+            return Which(name) ? DOS_COMMAND_BATCH : DOS_COMMAND_NONE;
+        if(!strcasecmp(ext, ".COM"))
+            return Which(name) ? DOS_COMMAND_COM : DOS_COMMAND_NONE;
+        if(!strcasecmp(ext, ".EXE"))
+            return Which(name) ? DOS_COMMAND_EXE : DOS_COMMAND_NONE;
+        return DOS_COMMAND_NONE;
+    }
+
+    /* Search executable extensions */
+    strcat(name, ".COM");
+    if(Which(name)) return DOS_COMMAND_COM;
+
+    name[strlen(name) - 4] = 0;
+    strcat(name, ".EXE");
+    if(Which(name)) return DOS_COMMAND_EXE;
+
+    name[strlen(name) - 4] = 0;
+    strcat(name, ".BAT");
+    if(Which(name)) return DOS_COMMAND_BATCH;
+
+    return DOS_COMMAND_NONE;
+}
+
 class device_TMP : public DOS_Device {
 public:
     std::string str = "";
@@ -519,7 +579,14 @@ void DOS_Shell::ParseLine(char * line) {
 	bool normalstdin  = false;	/* whether stdin/out are open on start. */
 	bool normalstdout = false;	/* Bug: Assumed is they are "con"      */
 
-	GetRedirection(line, &in, &out, &toc, &append);
+    DOS_COMMAND_TYPE cmd_type = DOS_GetCommandType(line);
+    if(cmd_type != DOS_COMMAND_BATCH)           // Genuine MS-DOS doesn't redirect batch files
+        GetRedirection(line, &in, &out, &toc, &append);
+    if(out && cmd_type == DOS_COMMAND_NONE) {   // Don't redirect output if command doesn't exist,
+        free(out);                              // but pipes are allowed to redirect output
+        out = nullptr;
+    }
+    /* TO-DO: Handle redirecting inputs */
 
 	if(toc && *trim(toc) == '\0') {
 		SyntaxError(); /* No command to pass output */
@@ -547,7 +614,7 @@ void DOS_Shell::ParseLine(char * line) {
 			DOS_CloseFile(dummy);
 			LOG_MSG("SHELL:Redirect input from %s",in);
 			if(normalstdin) DOS_CloseFile(0);	//Close stdin
-			DOS_OpenFile(in,OPEN_READ,&dummy);	//Open new stdin
+            DOS_OpenFile(in, OPEN_READ, &dummy); //Open new stdin
 		} else {
 			WriteOut(!*in?"File open error\n":(dos.errorcode==DOSERR_ACCESS_DENIED?MSG_Get("SHELL_CMD_FILE_ACCESS_DENIED"):"File open error - %s\n"), in);
 			if(in) free(in);
@@ -645,6 +712,7 @@ void DOS_Shell::ParseLine(char * line) {
                     fail = true;
                 status = device ? false : DOS_OpenFileExtended(toc && !fail ? pipetmp : out, OPEN_READWRITE, DOS_ATTR_ARCHIVE, 0x12, &dummy, &dummy2);
             }
+            if(!bf && status) stdout_redirected = true;
 			bool pipetmp_is_zdrive = strncasecmp(pipetmp, "Z:\\", 3) == 0;
 			if (toc&&(fail||!status)&&(!strchr(pipetmp,'\\')|| pipetmp_is_zdrive)) {
 				Overlay_Drive *da = Drives[0] ? (Overlay_Drive *)Drives[0] : NULL, *dc = Drives[2] ? (Overlay_Drive *)Drives[2] : NULL;
@@ -737,9 +805,9 @@ void DOS_Shell::ParseLine(char * line) {
                 if(status && dummy != 1) {
                     uint16_t new_handle = 1;
                     bool dup_status = DOS_DuplicateEntry(dummy, &new_handle);
-
-                    if(dup_status)
+                    if(dup_status) {
                         DOS_CloseFile(dummy);
+                    }
                 }
             }
 		}
@@ -828,7 +896,7 @@ void DOS_Shell::ParseLine(char * line) {
             bool pipe_stdin_saved = false;
             bool pipe_stdin_ready = false;
 			if (normalstdin)
-                pipe_stdin_saved = DOS_DuplicateEntry(0, &saved_pipe_stdin);											// Close stdin
+                pipe_stdin_saved = DOS_DuplicateEntry(0, &saved_pipe_stdin);	// Close stdin
             if(!normalstdin || pipe_stdin_saved) {
                 if(normalstdin)
                     DOS_CloseFile(0);
@@ -886,6 +954,7 @@ void DOS_Shell::RunInternal(void) {
 				}
 			}
 			ParseLine(input_line);
+            if (CheckBatchBreak()) continue;
 			if (echo) WriteOut_NoParsing("\n");
 		}
 	}
@@ -1452,10 +1521,19 @@ void DOS_Shell::Run(void) {
 
 		/* do it */
 		if(strlen(input_line)!=0) {
-			if (bf == NULL/*not running a batch file*/ && shell_keyboard_flush) DOS_FlushSTDIN();
-			ParseLine(input_line);
-			if (echo && !bf) WriteOut_NoParsing("\n");
-			if (bf == NULL/*not running a batch file*/ && shell_keyboard_flush) DOS_FlushSTDIN();
+            if(bf == NULL/*not running a batch file*/) {
+                if(shell_keyboard_flush) DOS_FlushSTDIN();
+                stdout_redirected = false;
+                stdin_redirected = false;
+            }
+            ParseLine(input_line);
+            if(CheckBatchBreak()) continue;
+            if (echo && !bf) WriteOut_NoParsing("\n");
+            if(bf == NULL/*not running a batch file*/) {
+                if(shell_keyboard_flush) DOS_FlushSTDIN();
+                stdout_redirected = false;
+                stdin_redirected = false;
+            }
 		}
 	} while (perm||!exit);
 	shellrun=false;
@@ -1463,6 +1541,46 @@ void DOS_Shell::Run(void) {
 
 void DOS_Shell::SyntaxError(void) {
 	WriteOut(MSG_Get("SHELL_SYNTAXERROR"));
+}
+
+bool DOS_Shell::CheckBatchBreak(void) {
+    if(!bf || !ctrlbrk) return false;
+
+    ctrlbrk = false;
+    DOS_BreakFlag = false;
+    DOS_BreakConioFlag = false;
+    std::string prompt = formatString("Terminate batch job (%c/%c)?",
+        (char)toupper(char_yes), (char)toupper(char_no));
+
+    DOS_Device* con = DOS_GetCONDevice();
+    if(!con) {
+        LOG_MSG("CheckBatchBreak: CON device not found, terminating batch file");
+        return true;
+    }
+    uint8_t c, lower_c = char_no;
+    uint16_t n = 1;
+    while(!stdout_redirected) {
+        WriteOut(prompt.c_str(), isDBCSCP());
+
+        n = 1;
+        con->Read(&c, &n);
+        if(!n) continue;
+
+        std::string msg = formatString("%c", c);
+        WriteOut(msg.c_str(), isDBCSCP());
+
+        lower_c = (uint8_t)tolower(c);
+        if(lower_c == char_yes || lower_c == char_no) break;
+
+        WriteOut("\r\n", isDBCSCP());
+    }
+    WriteOut("\r\n", isDBCSCP());
+
+    if(stdout_redirected || lower_c == char_yes) {
+        while(bf) delete bf;
+        return true;
+    }
+    return false;
 }
 
 bool filename_not_8x3(const char *n), isDBCSCP(), isKanji1(uint8_t chr), shiftjis_lead_byte(int c);
@@ -1882,6 +2000,10 @@ void SHELL_MessagesInit() {
 	MSG_Add("SHELL_CMD_VTEXT_ON","DOS/V V-text is currently enabled.\n");
 	MSG_Add("SHELL_CMD_VTEXT_OFF","DOS/V V-text is currently disabled.\n");
 	MSG_Add("SHELL_ALLFILES_CHAR", "a");
+    MSG_Add("SHELL_CMD_CHOICE_TIMEOUT_ERROR", "CHOICE: Incorrect timeout syntax. Expected form: Tc,nn or T:c,nn\n");
+    MSG_Add("SHELL_CMD_CHOICE_SWITCH_ERROR", "CHOICE: Switch syntax is invalid. Expected form: /C[:]choices\n");
+    MSG_Add("SHELL_CMD_CHOICE_DEFAULT_ERROR", "CHOICE: Your default choice is not one of the valid choices.\n");
+    MSG_Add("SHELL_CMD_CHOICE_SYNTAX_ERROR", "Switch on command line is not valid. Expected form:\n    CHOICE [/C[:]choices] [/N] [/S] [/T[:]c,nn] [text]\n");
 
 	std::string mapper_keybind = mapper_event_keybind_string("host");
 	if (mapper_keybind.empty()) mapper_keybind = "unbound";
@@ -2100,11 +2222,11 @@ void SHELL_MessagesInit() {
 	MSG_Add("SHELL_CMD_LOADHIGH_HELP_LONG","LH              [drive:][path]filename [parameters]\n"
 			"LOADHIGH        [drive:][path]filename [parameters]\n");
 	MSG_Add("SHELL_CMD_CHOICE_HELP","Waits for a user keypress to choose one of a set of choices.\n");
-	MSG_Add("SHELL_CMD_CHOICE_HELP_LONG","CHOICE [/C:choices] [/N] [/S] /T[:]c,nn text\n\n"
+	MSG_Add("SHELL_CMD_CHOICE_HELP_LONG","CHOICE [/C[:]choices] [/N] [/S] [/T[:]c,nn] [text]\n\n"
 			"  /C[:]choices Specifies allowable keys.  Default is: yn.\n"
 			"  /N           Do not display the choices at end of prompt.\n"
-			"  /S           Enables case-sensitive choices to be selected.\n"
-			"  /T[:]c,nn    Default choice to c after nn seconds.\n"
+			"  /S           Treats choice keys as case-sensitive.\n"
+			"  /T[:]c,nn    Default choice to c after <nn> seconds.\n"
 			"  text         The text to display as a prompt.\n\n"
 			"ERRORLEVEL is set to offset of key user presses in choices.\n");
 	MSG_Add("SHELL_CMD_ATTRIB_HELP","Displays or changes file attributes.\n");
