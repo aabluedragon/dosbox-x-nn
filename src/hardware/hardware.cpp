@@ -483,6 +483,13 @@ static void CAPTURE_CommandPoll() {
     if (command_video.hls) {
         const auto error = CAPTURE_HLSError();
         if (!error.empty()) command_video_stop_reason = error;
+        // The legacy capture path clears CAPTURE_VIDEO while it writes a
+        // frame. HLS doesn't use that writer; keep its toggle state active
+        // across frame callbacks so a transient clear cannot stop the stream.
+        if (command_video_stop_reason.empty()) {
+            CaptureState |= CAPTURE_VIDEO;
+            return;
+        }
     }
     if (!(CaptureState & CAPTURE_VIDEO) && command_video_stop_reason.empty()) command_video_stop_reason = "Video capture failed.";
     if (!command_video_stop_reason.empty()) {
@@ -1139,7 +1146,8 @@ void CAPTURE_AddImage(Bitu width, Bitu height, Bitu bpp, Bitu pitch, Bitu flags,
 	}
 	pathscr = "";
 skip_shot:
-	if (CaptureState & CAPTURE_VIDEO) {
+	if ((CaptureState & CAPTURE_VIDEO) || (command_video_active && command_video.hls)) {
+		CaptureState |= CAPTURE_VIDEO;
         if (command_video_active) {
             if (!command_video_stop_reason.empty()) return;
             if (fps > 0) command_video_seconds += 1.0 / fps;

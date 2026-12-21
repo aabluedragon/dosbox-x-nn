@@ -6,7 +6,7 @@ function boxes(bytes,start=0,end=bytes.byteLength){
     if(size===1){if(pos+16>end)throw Error('Truncated MP4 box');size=Number(view.getBigUint64(pos+8));header=16;}
     if(size===0)size=end-pos;
     if(size<header||pos+size>end)throw Error('Invalid MP4 box');
-    out.push({type:String.fromCharCode(...bytes.subarray(pos+4,pos+8)),body:pos+header,end:pos+size});pos+=size;
+    out.push({type:String.fromCharCode(...bytes.subarray(pos+4,pos+8)),start:pos,size,body:pos+header,end:pos+size});pos+=size;
   }
   return out;
 }
@@ -15,15 +15,18 @@ const find=(bytes,parent,type)=>children(bytes,parent).find(b=>b.type===type);
 export function videoClock(bytes){
   const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),moov=boxes(bytes).find(b=>b.type==='moov');
   if(!moov)throw Error('Missing MP4 movie header');
-  for(const trak of children(bytes,moov).filter(b=>b.type==='trak')){
+  const contents=children(bytes,moov),tracks=contents.filter(b=>b.type==='trak'),handlers=[];
+  for(const trak of tracks){
     const mdia=find(bytes,trak,'mdia'),hdlr=mdia&&find(bytes,mdia,'hdlr');
-    if(!hdlr||String.fromCharCode(...bytes.subarray(hdlr.body+8,hdlr.body+12))!=='vide')continue;
+    const handler=hdlr?String.fromCharCode(...bytes.subarray(hdlr.body+8,hdlr.body+12)):'';
+    if(handler)handlers.push(handler);
+    if(handler!=='vide')continue;
     const tkhd=find(bytes,trak,'tkhd'),mdhd=find(bytes,mdia,'mdhd');
     const track=view.getUint32(tkhd.body+(bytes[tkhd.body]===1?20:12));
     const timescale=view.getUint32(mdhd.body+(bytes[mdhd.body]===1?20:12));
     if(!timescale)throw Error('Invalid video timescale');return {track,timescale};
   }
-  throw Error('Missing MP4 video track');
+  throw Error(`Missing MP4 video track (moov: ${moov.size} bytes; boxes: ${contents.map(b=>b.type).join(',')||'none'}; handlers: ${handlers.join(',')||'none'})`);
 }
 export function fragmentVideoTime(bytes,clock){
   const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),moof=boxes(bytes).find(b=>b.type==='moof');

@@ -375,6 +375,13 @@ EMSCRIPTEN_KEEPALIVE void EMWORKER_PushKey(int scancode, int down) {
     if (k == KBD_NONE) return;
     KEYBOARD_AddKey(k, down ? true : false);
 }
+// A touchpad has no absolute host cursor. Games can recenter the guest mouse
+// between samples, so integrate each delta against the current guest position.
+EMSCRIPTEN_KEEPALIVE void EMWORKER_PushRelativeMouseMotion(float dx, float dy) {
+    mouse_motion_is_relative = true;
+    Mouse_CursorMoved(dx, dy, 0.0f, 0.0f, true);
+    mouse_motion_is_relative = false;
+}
 EMSCRIPTEN_KEEPALIVE void EMWORKER_PushMouseMotion(int x,int y,int xrel,int yrel) {
     SDL_Event ev; memset(&ev,0,sizeof(ev));
     ev.type = SDL_MOUSEMOTION;

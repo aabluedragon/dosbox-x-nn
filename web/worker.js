@@ -262,6 +262,7 @@ onmessage = (e) => {
       if (remoteViewer) Module._BROWSER_NET_PushKey(m.code,m.down ? 1 : 0);
       else Module._EMWORKER_PushKey(m.code,m.down ? 1 : 0);
       break;
+    case 'relative-motion': Module._EMWORKER_PushRelativeMouseMotion(m.dx, m.dy); break;
     case 'mousemove': Module._EMWORKER_PushMouseMotion(m.x, m.y, m.xrel, m.yrel); break;
     case 'mousebtn': Module._EMWORKER_PushMouseButton(m.btn, m.down ? 1 : 0, m.x, m.y); break;
 

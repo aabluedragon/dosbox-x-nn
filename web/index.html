@@ -92,6 +92,7 @@ const startEmptyBtn = document.getElementById('startEmptyBtn');
 const syncBtn = document.getElementById('syncBtn');
 const dirFallback = document.getElementById('dirFallback');
 const canvas = document.getElementById('canvas');
+const stage = document.getElementById('stage');
 const setStatus = t => { statusEl.textContent = t; };
 
 let dirHandle = null;
@@ -481,11 +482,58 @@ function applyDisplay(display={}) {
   if(display.mouseSpeedSlider){const slider=document.createElement('input');slider.type='range';slider.min='0.1';slider.max='5';slider.step='0.1';slider.value='1';slider.title='Mouse speed';slider.style.cssText='position:fixed;right:5px;top:20%;z-index:10;writing-mode:vertical-lr';slider.oninput=()=>{mouseSpeed=Number(slider.value);};document.body.append(slider);}
 }
 const legacyCodes={13:40,27:41,8:42,9:43,32:44,37:80,38:82,39:79,40:81,16:225,17:224,18:226,20:57,33:75,34:78,35:77,36:74,45:73,46:76,186:51,187:46,188:54,189:45,190:55,191:56,192:53,219:47,220:49,221:48,222:52};
-function runtimeInput(kind,a,b){
+const mousePosition = { x: canvas.width / 2, y: canvas.height / 2 };
+function sendMouseButton(btn, down) {
+  worker.postMessage({ type: 'mousebtn', btn, down: !!down,
+    x: Math.max(0, Math.min(canvas.width - 1, Math.round(mousePosition.x))),
+    y: Math.max(0, Math.min(canvas.height - 1, Math.round(mousePosition.y))) });
+}
+// The first finger can rest in the letterbox. The second owns the cursor
+// and right button until it lifts, even if the first finger lifts earlier.
+const directTouches=new Map();
+let rightTouch=null;
+function directTouch(kind,id,x,y,inside){
+  let state=directTouches.get(id);
+  if(kind==='directStart'){
+    if(state||rightTouch!==null)return;
+    const second=directTouches.size>0;
+    if(second&&!inside)return;
+    state={x,y,button:inside?(second?2:0):null};
+    directTouches.set(id,state);
+    if(second)rightTouch=id;
+    if(state.button===null)return;
+    if(mouseOptions.holdKey)runtimeInput('keycode',mouseOptions.holdKey,true);
+    runtimeInput('motionAt',x,y,0,0);
+    sendMouseButton(state.button,true);
+  }else if(state&&kind==='directMove'){
+    if(state.button!==null&&(rightTouch===null||id===rightTouch)&&(x!==state.x||y!==state.y)){
+      runtimeInput('motionAt',x,y,x-state.x,y-state.y);
+    }
+    state.x=x;state.y=y;
+  }else if(state&&kind==='directEnd'){
+    directTouches.delete(id);
+    if(state.button!==null)sendMouseButton(state.button,false);
+    if(id===rightTouch)rightTouch=null;
+    if(mouseOptions.holdKey&&state.button!==null&&![...directTouches.values()].some(t=>t.button!==null)){
+      runtimeInput('keycode',mouseOptions.holdKey,false);
+    }
+  }
+}
+function releaseDirectTouches(){
+  for(const id of directTouches.keys())directTouch('directEnd',id);
+}
+window.addEventListener('blur',releaseDirectTouches);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)releaseDirectTouches();});
+function runtimeInput(kind,a,b,c,d){
   if(!started)return;
+  if(kind==='directStart'||kind==='directMove'||kind==='directEnd'){directTouch(kind,a,b,c,d);return;}
   if(kind==='keycode'){const code=a>=65&&a<=90?a-61:a>=49&&a<=57?a-19:a===48?39:a>=112&&a<=123?a-54:legacyCodes[a];if(code!==undefined){if(b)keysDown.add(code);else keysDown.delete(code);worker.postMessage({type:'key',code,down:!!b});}}
-  else if(kind==='button'&&Number.isInteger(a)&&a>=0&&a<3)worker.postMessage({type:'mousebtn',btn:a,down:!!b,x:0,y:0});
-  else if(kind==='motion'&&Number.isFinite(a)&&Number.isFinite(b))worker.postMessage({type:'mousemove',x:0,y:0,xrel:a,yrel:b});
+  else if(kind==='button'&&Number.isInteger(a)&&a>=0&&a<3)sendMouseButton(a,b);
+  else if(kind==='position'&&Number.isFinite(a)&&Number.isFinite(b)){mousePosition.x=Math.max(0,Math.min(canvas.width-1,a));mousePosition.y=Math.max(0,Math.min(canvas.height-1,b));}
+  else if(kind==='motionAt'&&[a,b,c,d].every(Number.isFinite)){mousePosition.x=Math.max(0,Math.min(canvas.width-1,a));mousePosition.y=Math.max(0,Math.min(canvas.height-1,b));worker.postMessage({type:'mousemove',x:mousePosition.x,y:mousePosition.y,xrel:c,yrel:d});}
+  else if(kind==='motion'&&Number.isFinite(a)&&Number.isFinite(b)){
+    worker.postMessage({type:'relative-motion',dx:a,dy:b});
+  }
 }
 const keysDown = new Set();
 function onKey(e, down) {
@@ -508,39 +556,99 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) relea
 
 function canvasCoords(e) {
   const r = canvas.getBoundingClientRect();
-  return {
-    x: Math.round((e.clientX - r.left) * (canvas.clientWidth ? (offscreenSize.w / r.width) : 1)),
-    y: Math.round((e.clientY - r.top) * (canvas.clientHeight ? (offscreenSize.h / r.height) : 1)),
+  const coords = {
+    x: Math.round((e.clientX - r.left) * (canvas.clientWidth ? (canvas.width / r.width) : 1)),
+    y: Math.round((e.clientY - r.top) * (canvas.clientHeight ? (canvas.height / r.height) : 1)),
   };
+  mousePosition.x = coords.x; mousePosition.y = coords.y;
+  return coords;
 }
-const offscreenSize = { w: 640, h: 400 };
-canvas.addEventListener('mousemove', e => {
-  if (!started) return;
-  if(mouseOptions.mode==='disabled')return;
-  const c = canvasCoords(e),scale=mouseSpeed*(mouseOptions.mouseRelativeMotionMultiplier||1);
-  worker.postMessage({ type: 'mousemove', x: c.x, y: c.y, xrel: e.movementX*scale, yrel: e.movementY*scale });
-});
-canvas.addEventListener('mousedown', e => {
-  if (!started) return;
-  if(mouseOptions.mode==='disabled')return;
-  canvas.focus();
-  if(mouseOptions.holdKey)runtimeInput('keycode',mouseOptions.holdKey,true);
-  const c = canvasCoords(e);
-  worker.postMessage({ type: 'mousebtn', btn: e.button, down: true, x: c.x, y: c.y });
-});
-canvas.addEventListener('mouseup', e => {
-  if (!started) return;
-  const c = canvasCoords(e);
-  worker.postMessage({ type: 'mousebtn', btn: e.button, down: false, x: c.x, y: c.y });
-  if(mouseOptions.holdKey)runtimeInput('keycode',mouseOptions.holdKey,false);
-});
-
+const touches=new Map();
 let touch=null;
+stage.style.touchAction='none';
 canvas.style.touchAction='none';
-canvas.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse'||!started||mouseOptions.mode==='disabled')return;canvas.setPointerCapture(e.pointerId);touch={x:e.clientX,y:e.clientY,start:performance.now(),distance:0};if(mouseOptions.holdKey)runtimeInput('keycode',mouseOptions.holdKey,true);if(mouseOptions.mode==='direct'){const c=canvasCoords(e);worker.postMessage({type:'mousemove',...c,xrel:0,yrel:0});runtimeInput('button',0,true);}});
-canvas.addEventListener('pointermove',e=>{if(!touch||e.pointerType==='mouse')return;const dx=e.clientX-touch.x,dy=e.clientY-touch.y;touch.distance+=Math.abs(dx)+Math.abs(dy);touch.x=e.clientX;touch.y=e.clientY;const c=canvasCoords(e),scale=mouseSpeed*(mouseOptions.mouseRelativeMotionMultiplier||1);worker.postMessage({type:'mousemove',...c,xrel:dx*scale,yrel:dy*scale});});
-function touchEnd(e){if(!touch||e.pointerType==='mouse')return;const tap=touch.distance<12&&performance.now()-touch.start<400;touch=null;if(mouseOptions.mode==='direct')runtimeInput('button',0,false);else if(tap&&mouseOptions.tapClick!==false){runtimeInput('button',0,true);setTimeout(()=>runtimeInput('button',0,false),30);}if(mouseOptions.holdKey)runtimeInput('keycode',mouseOptions.holdKey,false);}
-canvas.addEventListener('pointerup',touchEnd);canvas.addEventListener('pointercancel',touchEnd);
+stage.addEventListener('pointerdown',e=>{
+  if(!started||mouseOptions.mode==='disabled')return;
+  canvas.focus();
+  try{stage.setPointerCapture(e.pointerId);}catch{}
+  if(e.pointerType==='mouse'){
+    if(mouseOptions.holdKey)runtimeInput('keycode',mouseOptions.holdKey,true);
+    const c=canvasCoords(e);worker.postMessage({type:'mousebtn',btn:e.button,down:true,x:c.x,y:c.y});
+    return;
+  }
+  if(mouseOptions.mode==='direct'){
+    const r=canvas.getBoundingClientRect();
+    const inside=e.clientX>=r.left&&e.clientX<=r.right&&e.clientY>=r.top&&e.clientY<=r.bottom;
+    const p=directCoords(e,r);
+    directTouch('directStart',e.pointerId,p.x,p.y,inside);
+    return;
+  }
+  const state={x:e.clientX,y:e.clientY,start:performance.now(),distance:0,canTap:!touch};
+  touches.set(e.pointerId,state);
+  if(touch){touch.canTap=false;return;}
+  touch=state;
+  if(mouseOptions.holdKey)runtimeInput('keycode',mouseOptions.holdKey,true);
+});
+function directCoords(e,r=canvas.getBoundingClientRect()){
+  return {x:(e.clientX-r.left)*canvas.width/r.width,y:(e.clientY-r.top)*canvas.height/r.height};
+}
+stage.addEventListener('contextmenu',e=>{if(mouseOptions.mode==='direct')e.preventDefault();});
+stage.addEventListener('pointermove',e=>{
+  if(!started||mouseOptions.mode==='disabled')return;
+  if(e.pointerType==='mouse'){
+    const scale=mouseSpeed*(mouseOptions.mouseRelativeMotionMultiplier??1);
+    const c=canvasCoords(e);worker.postMessage({type:'mousemove',x:c.x,y:c.y,xrel:e.movementX*scale,yrel:e.movementY*scale});
+    return;
+  }
+  if(mouseOptions.mode==='direct'){
+    const p=directCoords(e);
+    directTouch('directMove',e.pointerId,p.x,p.y);
+    return;
+  }
+  const state=touches.get(e.pointerId);
+  if(state&&!state.hasRawInput)moveTouch(e,state);
+});
+stage.addEventListener('pointerrawupdate',e=>{
+  const state=touches.get(e.pointerId);
+  if(state&&mouseOptions.mode!=='direct'){state.hasRawInput=true;moveTouch(e,state);}
+});
+function moveTouch(e,state){
+  const dx=e.clientX-state.x,dy=e.clientY-state.y;
+  state.distance+=Math.abs(dx)+Math.abs(dy);state.x=e.clientX;state.y=e.clientY;
+  if(state!==touch||(!dx&&!dy))return;
+  const rect=canvas.getBoundingClientRect(),scale=mouseSpeed*(mouseOptions.mouseRelativeMotionMultiplier??3);
+  runtimeInput('motion',dx*640/rect.width*scale,dy*400/rect.height*scale);
+}
+function pointerEnd(e){
+  if(e.pointerType==='mouse'){
+    if(!started)return;
+    const c=canvasCoords(e);worker.postMessage({type:'mousebtn',btn:e.button,down:false,x:c.x,y:c.y});
+    if(mouseOptions.holdKey)runtimeInput('keycode',mouseOptions.holdKey,false);
+    return;
+  }
+  if(mouseOptions.mode==='direct'){
+    if(e.type==='pointerup'){
+      const p=directCoords(e);
+      directTouch('directMove',e.pointerId,p.x,p.y);
+    }
+    directTouch('directEnd',e.pointerId);
+    return;
+  }
+  const state=touches.get(e.pointerId);
+  if(!state)return;
+  if(e.type==='pointerup')moveTouch(e,state);
+  touches.delete(e.pointerId);
+  if(state!==touch)return;
+  const tap=state.canTap&&e.type==='pointerup'&&state.distance<12&&performance.now()-state.start<400;
+  touch=touches.values().next().value??null;
+  if(touch)return;
+  if(tap&&mouseOptions.tapClick!==false){
+    const r=canvas.getBoundingClientRect(),inside=e.clientX>=r.left&&e.clientX<=r.right&&e.clientY>=r.top&&e.clientY<=r.bottom;
+    if(inside){sendMouseButton(0,true);setTimeout(()=>sendMouseButton(0,false),30);}
+  }
+  if(mouseOptions.holdKey)runtimeInput('keycode',mouseOptions.holdKey,false);
+}
+stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
 
 /* ---- folder import (page side; files are transferred to the worker) ---- */
 async function collectDirHandle(handle, prefix, out, stats) {
@@ -590,10 +698,15 @@ async function startDOSBox(files,options={}) {
         onPacket:deliverNetwork,onClose:error=>{ worker.postMessage({type:'network-disconnected',id:networkSocket}); setStatus('Multiplayer disconnected: '+error.message); }});
       connection = {mode,host:url.hostname,port};
     }
+    applyDisplay(options.display);
+    let conf=options.conf??confText.value;
+    // The launcher also serves native games and enables SDL mouse capture.
+    // Direct touch must use the absolute SDL position on every contact.
+    if(mouseOptions.mode==='direct')conf+='\n[sdl]\nautolock=false\nmouse_emulation=never\n';
     confText.readOnly = true;
     document.querySelectorAll('#netMode,#netRole,#netTransport,#netUrl,#netHash').forEach(el=>el.disabled=true);
     const transfers = files ? files.filter(f => f.data).map(f => f.data) : [];
-    worker.postMessage({type:'start',directories:options.directories,conf:options.conf??confText.value,mount:!!files,files,network:localNetwork?.forwardPort?null:connection,localPortBase:localNetwork?.portBase,noAudio:options.noAudio,commands:options.commands,env:{...(connection?.role==='join'&&!connection.local?{NN_BROWSER_CLIENT:mode,...(localNetwork?{NN_BROWSER_PORT:String(connection.port)}:{})}:{}),...options.env}},transfers);
+    worker.postMessage({type:'start',directories:options.directories,conf,mount:!!files,files,network:localNetwork?.forwardPort?null:connection,localPortBase:localNetwork?.portBase,noAudio:options.noAudio,commands:options.commands,env:{...(connection?.role==='join'&&!connection.local?{NN_BROWSER_CLIENT:mode,...(localNetwork?{NN_BROWSER_PORT:String(connection.port)}:{})}:{}),...options.env}},transfers);
   } catch (error) {
     network?.close(); network = null; pendingNetwork = []; pendingNetworkBytes = 0; networkSocket = 0;
     started = false; pickBtn.disabled = false; startEmptyBtn.disabled = false;
@@ -629,18 +742,6 @@ if(new URL(location.href).searchParams.get('embed')==='1'&&embedParent&&/^[a-f0-
    min-width:0!important;max-width:none;max-height:none;aspect-ratio:4/3!important;object-fit:fill}
  `;document.head.append(style);
  const reply=data=>embedParent.postMessage({protocol:'dosbox-nn-v1',session:embedSession,...data},location.origin);
- const actions=document.createElement('div');actions.style.cssText='position:fixed;top:2px;right:2px;z-index:20;opacity:.8';
- for(const [label,event] of [['Save','save'],['Exit','stop']]){const b=document.createElement('button');b.textContent=label;b.onclick=()=>reply({event});actions.append(b);}document.body.append(actions);
- const streamButton=document.createElement('button');streamButton.textContent='Stream';
- let streamPanelOpen=false;
- streamButton.onclick=()=>{
-  streamPanelOpen=!streamPanelOpen;
-  const panel=document.getElementById('capturePanel');panel.open=streamPanelOpen;
-  panel.style.cssText='position:fixed;top:48px;right:8px;z-index:25;background:#181818;border:1px solid #555;max-width:90vw;max-height:80vh;overflow:auto;padding:16px';
-  panel.style.setProperty('display',streamPanelOpen?'block':'none','important');
-  streamButton.textContent=streamPanelOpen?'Close stream settings':'Stream';
- };
- actions.prepend(streamButton);
  window.addEventListener('beforeunload',event=>{if(started){event.preventDefault();event.returnValue='';}});
  const readyListener=event=>{if(event.data.type==='ready')reply({event:'ready'});if(event.data.type==='exited')reply({event:'exit'});if(event.data.type==='storage-dirty')reply({event:'storage-dirty'});if(event.data.type==='status'&&/^(Aborted:|Aborted\b|Start failed:)/.test(event.data.text||''))reply({event:'error',message:event.data.text});if(event.data.type==='critical')reply({event:'log',line:event.data.line});};
  worker.addEventListener('message',readyListener);worker.addEventListener('error',event=>reply({event:'error',message:event.message||'Emulator worker failed'}));
@@ -648,7 +749,7 @@ if(new URL(location.href).searchParams.get('embed')==='1'&&embedParent&&/^[a-f0-
   const m=event.data;if(event.source!==embedParent||event.origin!==location.origin||m?.protocol!=='dosbox-nn-v1'||m.session!==embedSession||!Number.isSafeInteger(m.id))return;
   try{
    let value;switch(m.method){
-    case 'start': applyDisplay(m.args[0].display); await window.dosboxNnRuntime.start(m.args[0]);break;
+    case 'start': await window.dosboxNnRuntime.start(m.args[0]);break;
     case 'input':runtimeInput(...m.args);break;
     case 'createOffer':value=await window.dosboxNnRuntime.createOffer();break;
     case 'acceptOffer':value=await window.dosboxNnRuntime.acceptOffer(m.args[0]);break;
