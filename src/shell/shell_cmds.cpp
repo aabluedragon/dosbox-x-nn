@@ -34,6 +34,7 @@
 #endif
 #include "regs.h"
 #include "pic.h"
+#include "streamnet.h"
 #include "keyboard.h"
 #include "timer.h"
 #include "../ints/int10.h"
@@ -4304,6 +4305,10 @@ void DOS_Shell::CMD_CHOICE(char * args){
 
     uint32_t start_ticks = GetTicks();
     uint32_t timeout_ms = (uint32_t)waitsec * 1000u;
+    /* In a StreamNet session every machine has to leave CHOICE at the same emulated instant, or the machines
+     * drift apart: there the timeout counts emulated time, and the wait runs the machine instead of sleeping. */
+    const bool session_timeout = STREAMNET_IsConnected();
+    const pic_tickindex_t start_emulated = PIC_FullIndex();
     uint32_t handle = RealHandle(STDIN);
     bool stdin_con = (handle < DOS_FILES && Files[handle] &&
         Files[handle]->IsName("CON"));
@@ -4315,7 +4320,8 @@ void DOS_Shell::CMD_CHOICE(char * args){
     uint16_t n=1;
 	while(true) {
         if(timed_choice &&
-            (uint32_t)(GetTicks() - start_ticks) >= timeout_ms) {
+            (session_timeout ? (PIC_FullIndex() - start_emulated >= (pic_tickindex_t)timeout_ms) :
+                ((uint32_t)(GetTicks() - start_ticks) >= timeout_ms))) {
             c = (uint8_t)(optS ? waitchar : toupper(waitchar));
             ptr = strchr(rem, c); // Time out, use choice of /T option
             break;
@@ -4331,7 +4337,8 @@ void DOS_Shell::CMD_CHOICE(char * args){
                 INT28_AllowOnce = true;
                 CALLBACK_RunRealInt(0x28);
             }
-            SDL_Delay(1);
+            else if(session_timeout) CALLBACK_Idle(); /* (emulated time has to pass) */
+            if(!session_timeout) SDL_Delay(1);
             continue;
         }
         n = 1;

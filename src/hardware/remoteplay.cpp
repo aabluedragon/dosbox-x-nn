@@ -95,6 +95,7 @@ extern bool SDLNetInited;
 void NetWrapper_WidenUdpBuffers(UDPsocket sock, int bytes);    /* src/hardware/serialport/misc_util.cpp */
 #endif
 extern bool dos_kernel_disabled;
+extern bool ctrlbrk, DOS_BreakFlag, DOS_BreakConioFlag;     /* a Ctrl+Break that DOS or the shell has not acted on yet */
 extern unsigned int mouse_notify_mode;                      /* src/ints/bios.cpp: not 0 when the guest's pointer driver asks where the pointer is */
 extern bool nn_remote_cursor, nn_remote_cursor_locked;      /* src/ints/bios.cpp: a viewer's pointer for such a guest */
 extern uint16_t nn_remote_cursor_x, nn_remote_cursor_y;
@@ -1313,7 +1314,14 @@ void Guard_Update(void) {
     if (guard_state == (blocked ? 1 : 0)) return;
     guard_state = blocked ? 1 : 0;
     if (blocked) {
-        if (guard_typed) Guard_FlushKeyboard();
+        if (guard_typed) {
+            Guard_FlushKeyboard();
+            /* A Ctrl+Break pressed in the game stays latched until DOS or the shell looks at it: it would stop the
+             * batch file that started the game at "Terminate batch job (Y/N)?", which a viewer may not answer. */
+            ctrlbrk = false;
+            DOS_BreakFlag = false;
+            DOS_BreakConioFlag = false;
+        }
         guard_typed = false;
         for (unsigned i=0;i < RP_MAX_VIEWERS;i++)
             if (viewers[i].active) Host_ReleaseInput(viewers[i]);

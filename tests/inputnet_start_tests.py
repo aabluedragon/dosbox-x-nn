@@ -34,7 +34,11 @@ desync check=100
 '''
 @unittest.skipUnless(shutil.which('nasm') and (ROOT/'src/dosbox-x').exists(),'build dosbox-x and install nasm first')
 class InputNetStartupTests(unittest.TestCase):
-    def test_portable_state_and_synchronized_autorun(self):
+    def test_portable_state_and_synchronized_autorun(self):self.run_session()
+    def test_choice_timeout_before_the_program_keeps_the_machines_together(self):
+        # CHOICE /T counts emulated time in a session, so that every machine leaves it at the same instant
+        self.run_session(CONFIG.replace('autorun=RBPROBE','autorun=RBGO'),{'RBGO.BAT':b'@echo off\r\nchoice /c:yn /t:y,3\r\nRBPROBE\r\n'})
+    def run_session(self,config=CONFIG,files=None):
         import socket
         with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as probe:
             probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
@@ -44,7 +48,8 @@ class InputNetStartupTests(unittest.TestCase):
                 for role in ['host','guest']:
                     directory=root/role;directory.mkdir()
                     subprocess.run(['nasm','-f','bin',str(ROOT/'tests/rollbacknet_guest_probe.asm'),'-o',str(directory/'RBPROBE.COM')],check=True)
-                    (directory/'run.conf').write_text(CONFIG+f'\n[autoexec]\n@echo off\nmount c "{directory}"\nc:\n')
+                    for filename,data in (files or {}).items():(directory/filename).write_bytes(data)
+                    (directory/'run.conf').write_text(config+f'\n[autoexec]\n@echo off\nmount c "{directory}"\nc:\n')
                     log=open(directory/'run.log','w');logs.append(log)
                     option=['-streamnet-server',str(port)] if role=='host' else ['-streamnet-connect',f'127.0.0.1:{port}']
                     processes.append(subprocess.Popen([str(ROOT/'src/dosbox-x'),'-conf',str(directory/'run.conf'),*option,'-noconsole'],env=dict(os.environ,SDL_VIDEODRIVER='dummy',SDL_AUDIODRIVER='dummy'),stdout=log,stderr=subprocess.STDOUT))
