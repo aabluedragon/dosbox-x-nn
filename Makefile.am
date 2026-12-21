@@ -8,7 +8,7 @@ EXTRA_DIST = tools/generate_nn_build_info.py tests/nn_build_info_tests.py vs/gen
  src/browsernet/examples/client.rs src/browsernet/examples/echo.rs src/browsernet/examples/rtc_peer.rs src/browsernet/examples/host_probe.rs \
  tools/generate_portable_layouts.py tests/portable_state_fixture.cpp tests/portable_state_tests.py \
  tests/ethernet_guest_probe.asm tests/ethernet_crossplay_tests.py tests/browsernet_serial_echo.asm tests/browsernet_serial_probe.asm tests/rollbacknet_guest_probe.asm tests/browserhost_tests.mjs tests/browsernet_client_tests.py tests/inputnet_start_tests.py \
- tests/dos_compat_tests.py tests/fcb_write_probe.asm
+ tests/dos_compat_tests.py tests/fcb_write_probe.asm tests/remoteplay_guard_tests.py tests/remoteplay_guard_probe.asm
 SUBDIRS = src include
 
 if MACOSX
