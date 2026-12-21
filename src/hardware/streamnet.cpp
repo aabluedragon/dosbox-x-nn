@@ -181,7 +181,10 @@ static void STREAMNET_ClearHostVolumeLabels(void) {
 #define STREAMNET_MAX_EVENT_SIZE 18u     /* the largest an encoded event can get */
 #define STREAMNET_MAX_FRAME_EVENTS 64u   /* so that one frame always fits a datagram */
 #define STREAMNET_MAGIC          0x4E495844u /* "DXIN" */
-#define STREAMNET_PROTOVER       2u
+/* Raise this whenever builds stop being able to share a session: a change to the packets, or to the emulated
+ * machine that makes two builds drift apart (3: the DOS kernel changes that came with DOSBox-X 2026.12.01).
+ * Peers of another version get no answer instead of a session that desyncs. */
+#define STREAMNET_PROTOVER       3u
 
 /* Save state hand-off */
 #define STREAMNET_STATE_CHUNK    1024u
