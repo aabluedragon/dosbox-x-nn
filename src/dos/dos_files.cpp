@@ -2024,11 +2024,15 @@ uint8_t DOS_FCBWrite(uint16_t seg,uint16_t offset,uint16_t recno) {
 	fcb.GetSizeDateTime(size,date,time);
 	if (pos+towrite>size) size=pos+towrite;
 
+    /* The guest's AX, CX and DX are not INT 1Ah's to keep: INT 21h AH=15h/22h/28h return AL only, programs
+     * keep DX (the FCB) from one call to the next, and AH=28h counts the records it writes in CX. */
+    const uint16_t guest_ax = reg_ax, guest_cx = reg_cx, guest_dx = reg_dx;
     reg_ax = 0; /* INT1Ah AX=0h Get System time */
     CALLBACK_RunRealInt(0x1a);
     if(reg_al) DOS_AddDays(reg_al); /* Consume midnight flag */
 
     uint64_t ticks = ((uint64_t)reg_cx << 16) | reg_dx;
+    reg_ax = guest_ax; reg_cx = guest_cx; reg_dx = guest_dx;
     uint64_t biostime = (uint64_t)((100.0 / ((double)PIT_TICK_RATE / 65536.0)) * (double)ticks);
 
     uint16_t hour, min, sec;
@@ -2066,11 +2070,15 @@ uint8_t DOS_FCBIncreaseSize(uint16_t seg,uint16_t offset) {
 	fcb.GetSizeDateTime(size,date,time);
 	if (pos+towrite>size) size=pos+towrite;
 
+    /* The guest's AX, CX and DX are not INT 1Ah's to keep: INT 21h AH=15h/22h/28h return AL only, programs
+     * keep DX (the FCB) from one call to the next, and AH=28h counts the records it writes in CX. */
+    const uint16_t guest_ax = reg_ax, guest_cx = reg_cx, guest_dx = reg_dx;
     reg_ax = 0; /* INT1Ah AX=0h Get System time */
     CALLBACK_RunRealInt(0x1a);
     if(reg_al) DOS_AddDays(reg_al); /* Consume midnight flag */
 
     uint64_t ticks = ((uint64_t)reg_cx << 16) | reg_dx;
+    reg_ax = guest_ax; reg_cx = guest_cx; reg_dx = guest_dx;
     uint64_t biostime = (uint64_t)((100.0 / ((double)PIT_TICK_RATE / 65536.0)) * (double)ticks);
 
     uint16_t hour, min, sec;

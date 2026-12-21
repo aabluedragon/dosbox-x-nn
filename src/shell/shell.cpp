@@ -482,7 +482,23 @@ DOS_COMMAND_TYPE DOS_Shell::DOS_GetCommandType(const char* command)
     else {
         p = strpbrk(name, " \t<>|");
         if(p) *p = 0;
+
+        /* DoCommand() runs an internal command that is directly followed by one of these characters ("echo.",
+         * "dir/b", "cd..") and ends any other command name at '/' or '=': such a line is a known
+         * command, and must not lose its redirection as an unknown one. */
+        for(p = name; (p = strpbrk(p, "./;:[]\\\"+=")) != nullptr; p++) {
+            const char delimiter = *p;
+            *p = 0;
+            const DOS_COMMAND_TYPE internal = DOS_IsShellCommand(name);
+            if(internal == DOS_COMMAND_SHELL) return internal;
+            if(internal == DOS_COMMAND_CALL) return DOS_COMMAND_BATCH;
+            if(delimiter == '/' || delimiter == '=') break; /* the name ends here */
+            *p = delimiter;
+        }
     }
+
+    /* An ALIAS stands for a command line that DoCommand() expands */
+    if(cmd_alias.find(name) != cmd_alias.end()) return DOS_COMMAND_SHELL;
 
     /* Check shell command */
     DOS_COMMAND_TYPE cmd_type = DOS_IsShellCommand(name);
@@ -493,6 +509,7 @@ DOS_COMMAND_TYPE DOS_Shell::DOS_GetCommandType(const char* command)
 
     /* Check extension */
     char* ext = strrchr(name, '.');
+    if(ext && strpbrk(ext, "\\:")) ext = nullptr; /* a dot in a directory's name, as in "..", is not an extension */
     if(ext) {
         if(!strcasecmp(ext, ".BAT"))
             return Which(name) ? DOS_COMMAND_BATCH : DOS_COMMAND_NONE;
@@ -504,6 +521,7 @@ DOS_COMMAND_TYPE DOS_Shell::DOS_GetCommandType(const char* command)
     }
 
     /* Search executable extensions */
+    if(strlen(name) + 4 >= sizeof(name)) return DOS_COMMAND_NONE; /* no room left for one: not a program's path */
     strcat(name, ".COM");
     if(Which(name)) return DOS_COMMAND_COM;
 
@@ -580,8 +598,10 @@ void DOS_Shell::ParseLine(char * line) {
 	bool normalstdout = false;	/* Bug: Assumed is they are "con"      */
 
     DOS_COMMAND_TYPE cmd_type = DOS_GetCommandType(line);
-    if(cmd_type != DOS_COMMAND_BATCH)           // Genuine MS-DOS doesn't redirect batch files
-        GetRedirection(line, &in, &out, &toc, &append);
+    /* The redirection is taken off the line of a batch file too, as MS-DOS does: it is not one of the batch
+     * file's arguments, and its output file is created. Genuine MS-DOS doesn't redirect what the batch file
+     * prints, and neither does this: the redirection ends as soon as the batch file has been started. */
+    GetRedirection(line, &in, &out, &toc, &append);
     if(out && cmd_type == DOS_COMMAND_NONE) {   // Don't redirect output if command doesn't exist,
         free(out);                              // but pipes are allowed to redirect output
         out = nullptr;
@@ -712,7 +732,7 @@ void DOS_Shell::ParseLine(char * line) {
                     fail = true;
                 status = device ? false : DOS_OpenFileExtended(toc && !fail ? pipetmp : out, OPEN_READWRITE, DOS_ATTR_ARCHIVE, 0x12, &dummy, &dummy2);
             }
-            if(!bf && status) stdout_redirected = true;
+            if(!bf && status && cmd_type != DOS_COMMAND_BATCH) stdout_redirected = true; /* (a batch file's own output is not redirected) */
 			bool pipetmp_is_zdrive = strncasecmp(pipetmp, "Z:\\", 3) == 0;
 			if (toc&&(fail||!status)&&(!strchr(pipetmp,'\\')|| pipetmp_is_zdrive)) {
 				Overlay_Drive *da = Drives[0] ? (Overlay_Drive *)Drives[0] : NULL, *dc = Drives[2] ? (Overlay_Drive *)Drives[2] : NULL;
