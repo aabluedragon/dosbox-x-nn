@@ -4,7 +4,7 @@
 #
 #   ./build-wasm.sh            # build into build-wasm/ and deploy into web/
 #
-# Needs emsdk (tested with 6.0.5) sourced, or EMSDK_DIR pointing at one.
+# Needs emsdk (tested with 7.0.1) sourced, or EMSDK_DIR pointing at one.
 set -e
 cd "$(dirname "$0")"
 repo=$(pwd)
@@ -19,7 +19,10 @@ export PATH="${EMSDK}/upstream/emscripten/system/bin:${PATH}"
 # keep the host's pkg-config out of the probe or it finds the native SDL2
 export PKG_CONFIG_LIBDIR=/nonexistent
 
-embuilder build zlib libpng sdl2 sdl2_net >/dev/null
+# -flto links the cache's lto/ archives, so build those. That includes the
+# plain libpng configure's -lpng probe resolves; the link itself takes the
+# wasm-exceptions variant USE_LIBPNG selects (see src/Makefile.am).
+embuilder build zlib libpng sdl2 sdl2_net --lto >/dev/null
 
 # autotools refuses a VPATH build while the source tree itself is configured
 # (the native build lives there), so the wasm target is built from a git
@@ -55,6 +58,14 @@ LINKFLAGS="-O3 -flto -msimd128 --profiling-funcs -sALLOW_TABLE_GROWTH $FLAGS \
 # Network snapshots can temporarily need more space than ordinary gameplay.
 # Include link settings in the fingerprint so heap changes take effect too.
 SIGNATURE="$FLAGS|$LINKFLAGS|capture-v1|full-cpu-core-v1"
+# The objects are LLVM bitcode (-flto), which only the compiler that wrote it
+# can be trusted to link, and configure records paths inside the emsdk. So a
+# different emcc means a clean rebuild, not just a relink.
+TOOLCHAIN="$(emcc --version | head -n1)|$EMSDK"
+if [ -f Makefile ] && [ "$(cat .nn-build-toolchain 2>/dev/null || true)" != "$TOOLCHAIN" ]; then
+    make clean >/dev/null 2>&1 || true
+    rm -f .nn-build-flags
+fi
 if [ ! -f Makefile ] || [ "$(cat .nn-build-flags 2>/dev/null || true)" != "$SIGNATURE" ]; then
     CC=emcc CXX=em++ LD=emcc LD_CXX=em++ AR=emar RANLIB=emranlib \
     CFLAGS="$FLAGS" CXXFLAGS="$FLAGS" \
@@ -66,6 +77,7 @@ if [ ! -f Makefile ] || [ "$(cat .nn-build-flags 2>/dev/null || true)" != "$SIGN
         --disable-x11 --disable-avcodec --disable-libslirp --disable-libfluidsynth \
         --disable-freetype --disable-gamelink
     printf '%s\n' "$SIGNATURE" > .nn-build-flags
+    printf '%s\n' "$TOOLCHAIN" > .nn-build-toolchain
 fi
 
 make -j"${BUILD_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc)}"

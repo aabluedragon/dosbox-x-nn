@@ -18,9 +18,10 @@ repository under `build-wasm/` (ignored) and deploys `dosbox-x.js` and
 a VPATH build against a source directory that is already configured, and the
 source directory holds the native build's configuration.
 
-It needs emsdk (tested with 6.0.5, which JSPI requires); source its
-`emsdk_env.sh` first or point `EMSDK_DIR` at it. The flags it uses are worth
-knowing about:
+It needs emsdk (tested with 7.0.1; JSPI needs a recent release); source its
+`emsdk_env.sh` first or point `EMSDK_DIR` at it. Switching to a different
+emsdk rebuilds everything, because LTO objects from another compiler cannot be
+reused. The flags it uses are worth knowing about:
 
 - `--enable-dynrec` builds the WebAssembly recompiling core
   (`src/cpu/core_dynrec/risc_wasm.h`), roughly twice the interpreter's speed.
@@ -33,11 +34,9 @@ knowing about:
 - `PKG_CONFIG_LIBDIR=/nonexistent` keeps the host's pkg-config from offering
   a native SDL2 with `-framework Cocoa` in its link line.
 
-The emsdk SDL2 port also needs small worker-proofing patches (guards around
-`document`, `window`, `screen` and `canvas.style` in
-`src/video/emscripten/*.c`, and `MAIN_THREAD_EM_ASM_INT` for the sampleRate
-read in `src/audio/emscripten/SDL_emscriptenaudio.c`). Delete
-`cache/sysroot/lib/wasm32-emscripten/libSDL2.a` after patching so it rebuilds.
+The emsdk SDL2 port is used as shipped; nothing inside the emsdk needs
+patching. SDL expects a page, so `worker.js` gives the worker a minimal
+`document`, `screen` and canvas shim before it loads `dosbox-x.js`.
 
 ## Run
 
