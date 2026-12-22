@@ -92,15 +92,19 @@ exec "$base/lib/core/{loader}" --library-path "$base/lib:$base/lib/core" "$base/
 (root / 'portable.conf').write_text('[sdl]\noutput=surface\n')
 (root / 'sources.json').write_text(json.dumps(packages, indent=2) + '\n')
 shutil.copy2(source / 'nukemnet/nn-capabilities.json', root / 'nn-capabilities.json')
+# What the package was built from: the commit build.sh pins, and the DOSBox-X release its configure script names.
+commit = os.environ.get('COMMIT', '')
+upstream = re.search(r'^#define VERSION "([^"]+)"', (source / 'config.h').read_text(errors='replace'), re.M)
+upstream = upstream.group(1) if upstream else 'an unnamed release'
 (root / 'README.txt').write_text(f'''DOSBox-X (dosbox-x-nn {release}) — NukemNet portable Linux {arch} build
-Built from NukemNet's DOSBox-X fork, which is based on DOSBox-X 2026.10.01 and later upstream changes.
+Built from NukemNet's DOSBox-X fork, which is based on DOSBox-X {upstream} and later upstream changes.
 Requires Linux {arch} and an X11/XWayland display. ARMv7 requires VFPv3-D16 (hard float).
 Run ./dosbox-x. No root installation or FUSE is required.
 Non-debug build with SDL 2.32.10, IPX, ENet serial, SLIRP, overlays, and the dynamic CPU core.
 The fork receives full Ethernet IPX frames (needed for Windows 95 multiplayer) and adds
 guest-controlled turbo so Windows 95 can restore normal speed before launching a game.
 The default is software video output for compatibility. Later -conf options can override it.
-Fork: https://github.com/aabluedragon/dosbox-x-nn (commit 315f180186eb2c01444299e293ac0fbe7627bec8)
+Fork: https://github.com/aabluedragon/dosbox-x-nn{' (commit ' + commit + ')' if commit else ''}
 Build recipe: https://storage.nukemnet.com/misc/dosbox-x-nn/dosbox-x-nn-linux-{arch}-build-{release}.zip
 DOSBox-X/SDL source: https://storage.nukemnet.com/misc/dosbox-x-nn/dosbox-x-nn-{release}-source.tar.gz
 Dependency sources: https://storage.nukemnet.com/misc/dosbox-x-nn/dosbox-x-nn-linux-{arch}-dependency-sources-{release}.tar.gz

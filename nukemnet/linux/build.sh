@@ -4,7 +4,7 @@ set -eu
 # full-size IPX and guest turbo changes. RELEASE names the packages.
 COMMIT=a477d25d9d4ddc1247c9508d1bd0a27058f3fed1
 RELEASE=20261222
-export RELEASE
+export RELEASE COMMIT
 TARGET_ARCH=${TARGET_ARCH:-armv7l}
 export TARGET_ARCH
 case "$TARGET_ARCH" in
