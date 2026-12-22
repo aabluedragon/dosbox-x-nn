@@ -33,7 +33,7 @@ bool str_startswith(const char *str,const char *starts) {
 }
 
 /* replace /opt/homebrew/lib/libsomething.dylib with @executable_path/libsomething.dylib */
-string dylib_replace(string path) {
+string dylib_replace_usual(string path) {
     const char *s = path.c_str();
     const char *fn = strrchr(s,'/');
 
@@ -52,6 +52,8 @@ string dylib_replace(string path) {
         return string("@executable_path/") + arch_prefix + "/" + fn;
     if (str_startswith(s,"/usr/local/Cellar/"))
         return string("@executable_path/") + arch_prefix + "/" + fn;
+    if (str_startswith(s,"/opt/local/")) /* MacPorts (the Intel CI build): without this the bundle only starts where MacPorts is installed */
+        return string("@executable_path/") + arch_prefix + "/" + fn;
 
     if (str_startswith(s,"@loader_path/")) { /* often in Brew followed by ../../.. etc */
         s = fn;
@@ -64,6 +66,21 @@ string dylib_replace(string path) {
         return string("@executable_path/") + arch_prefix + "/" + fn;
 
     return path;
+}
+
+/* A library can also name the libraries next to it from where it is itself, @loader_path/libsomething.dylib, which
+   is shorter than any absolute path: the second try for a library whose header has no room for the usual form
+   (librsvg from MacPorts, a Rust library linked without -headerpad_max_install_names). */
+static bool short_refs = false;
+
+string dylib_replace(string path) {
+    const string r = dylib_replace_usual(path);
+    const string usual = string("@executable_path/") + arch_prefix + "/";
+
+    if (short_refs && r != path && r.compare(0,usual.length(),usual) == 0)
+        return string("@loader_path/") + r.substr(usual.length());
+
+    return r;
 }
 
 string get_macho_lcstr(union lc_str str,const uint8_t *base,const uint8_t *fence) {
@@ -80,7 +97,8 @@ string get_macho_lcstr(union lc_str str,const uint8_t *base,const uint8_t *fence
     return r;
 }
 
-int main(int argc,char **argv) {
+/* Returns 3 when a library's header has no room for the usual references (and nothing was changed). */
+static int patch(const char *path) {
     string fpath;
     string tpath;
     struct stat st;
@@ -102,17 +120,7 @@ int main(int argc,char **argv) {
     off_t sizeofcmds_ofs;
     off_t endofheader;
 
-    if (argc < 2) {
-        fprintf(stderr,"mach-o-matic <Mach-O executable or dylib>\n");
-        return 1;
-    }
-
-    {
-        char *x = getenv("ARCHPREF");
-        if (x != NULL) arch_prefix = x;
-    }
-
-    fpath = argv[1];
+    fpath = path;
     if (lstat(fpath.c_str(),&st) != 0) {
         fprintf(stderr,"Cannot stat %s\n",fpath.c_str());
         return 1;
@@ -195,6 +203,11 @@ int main(int argc,char **argv) {
 
     printf("Replacing dylib references in: %s\n",fpath.c_str());
 
+    /* The lowest file offset that holds something other than the header and the load commands: the load commands
+       may grow up to there (see below). A segment that maps the header itself starts at file offset 0, so there
+       it is its sections that tell. 0: not known. */
+    uint64_t first_data = 0;
+
     /* read load commands */
     const uint8_t *load_cmd_fence = src_scan + sizeofcmds;
     while ((src_scan+8) <= load_cmd_fence) {
@@ -224,6 +237,19 @@ int main(int argc,char **argv) {
         fprintf(stderr,"    cmd:         0x%08lx\n",(unsigned long)cmd->cmd);
         fprintf(stderr,"    cmdsize:     %lu\n",(unsigned long)cmd->cmdsize);
 #endif
+
+        if (cmd->cmd == LC_SEGMENT_64 && cmd->cmdsize >= sizeof(struct segment_command_64)) {
+            const struct segment_command_64 *seg = (const struct segment_command_64*)cmd;
+            const struct section_64 *sect = (const struct section_64*)(seg + 1);
+            const uint32_t fits = (uint32_t)((cmd->cmdsize - sizeof(*seg)) / sizeof(*sect));
+
+            for (uint32_t i=0;i < seg->nsects && i < fits;i++) { /* (zero-fill sections have no file offset) */
+                if (sect[i].offset != 0 && sect[i].size != 0 && (first_data == 0 || sect[i].offset < first_data))
+                    first_data = sect[i].offset;
+            }
+            if (seg->fileoff != 0 && seg->filesize != 0 && (first_data == 0 || seg->fileoff < first_data))
+                first_data = seg->fileoff;
+        }
 
         if (cmd->cmd == LC_ID_DYLIB || cmd->cmd == LC_LOAD_DYLIB || cmd->cmd == LC_LOAD_WEAK_DYLIB || cmd->cmd == LC_REEXPORT_DYLIB) {
             const struct dylib_command *dycmd = (const struct dylib_command*)cmd;
@@ -310,8 +336,22 @@ int main(int argc,char **argv) {
 
             fprintf(stderr,"Modification expanded load command list by %llu bytes.\n",(unsigned long long)add);
 
-            if (add > 256)
+            /* The room is known from the segments: use all of it and no more. MacPorts' paths are shorter than
+               what replaces them, and its libavformat names 40 other libraries (368 bytes more). Where it is not
+               known, stay with the 256 bytes that always went. */
+            if (first_data != 0 ? ((uint64_t)pos > first_data) : (add > 256)) {
+                munmap((void*)src_mmap,src_mmap_sz);
+                close(tmp_fd);
+                close(src_fd);
+                unlink(tpath.c_str());
+
+                /* (not for an executable: what it loads is in a folder below it) */
+                if (filetype == MH_DYLIB && !short_refs)
+                    return 3;
+
+                fprintf(stderr,"%s: no room for %llu more bytes of load commands\n",fpath.c_str(),(unsigned long long)add);
                 return 1;
+            }
 
             tgt = pos;
             src_scan = src_mmap + size_t(pos);
@@ -347,3 +387,24 @@ int main(int argc,char **argv) {
     return 0;
 }
 
+int main(int argc,char **argv) {
+    if (argc < 2) {
+        fprintf(stderr,"mach-o-matic <Mach-O executable or dylib>\n");
+        return 1;
+    }
+
+    {
+        char *x = getenv("ARCHPREF");
+        if (x != NULL) arch_prefix = x;
+    }
+
+    int r = patch(argv[1]);
+
+    if (r == 3) {
+        fprintf(stderr,"%s: no room for the usual references, naming them from the library's own folder\n",argv[1]);
+        short_refs = true;
+        r = patch(argv[1]);
+    }
+
+    return r == 3 ? 1 : r;
+}
