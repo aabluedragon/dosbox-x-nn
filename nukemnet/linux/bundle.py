@@ -14,7 +14,7 @@ triple, loader = {
     'arm64': ('aarch64-linux-gnu', 'ld-linux-aarch64.so.1'),
     'armv7l': ('arm-linux-gnueabihf', 'ld-linux-armhf.so.3'),
 }[arch]
-release = '20261222'  # dosbox-x-nn commit a477d25 (keep in step with build.sh)
+release = '20261225'  # dosbox-x-nn commit a2117d1 (keep in step with build.sh)
 root = Path('/build/portable')
 source = Path('/build/src')
 if root.exists():

@@ -2,8 +2,8 @@
 set -eu
 # NukemNet's DOSBox-X fork (github.com/aabluedragon/dosbox-x-nn), which carries the
 # full-size IPX and guest turbo changes. RELEASE names the packages.
-COMMIT=a477d25d9d4ddc1247c9508d1bd0a27058f3fed1
-RELEASE=20261222
+COMMIT=a2117d1ea2ba45f19713218daf8407f6294b7c21
+RELEASE=20261225
 export RELEASE COMMIT
 TARGET_ARCH=${TARGET_ARCH:-armv7l}
 export TARGET_ARCH
@@ -15,7 +15,7 @@ case "$TARGET_ARCH" in
 esac
 mkdir -p /build/src /build/sdl /build/output
 curl -fL --retry 3 "https://github.com/aabluedragon/dosbox-x-nn/archive/$COMMIT.tar.gz" -o /build/source.tar.gz
-printf '%s\n' '4b826c609c76332614f957ef7d229d0fadfce8edb2ed008c6dbb2733fe900313  /build/source.tar.gz' | sha256sum -c -
+printf '%s\n' 'ef6cb26a9fa4b4e04a889827a3584cdef59224eb954733084b928c25b00500a4  /build/source.tar.gz' | sha256sum -c -
 tar -xf /build/source.tar.gz -C /build/src --strip-components=1
 export CC=$TARGET_TRIPLE-gcc CXX=$TARGET_TRIPLE-g++
 export CFLAGS="-O2 $CPU_FLAGS"
