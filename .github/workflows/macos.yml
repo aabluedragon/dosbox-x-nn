@@ -44,6 +44,8 @@ jobs:
             echo "VERSION=$VERSION" >> $GITHUB_ENV
           fi
 
+      - name: Build the browser transport library
+        run: ./build-browsernet.sh
       - name: Build macOS SDL1
         run: |
           top=`pwd`
@@ -75,6 +77,11 @@ jobs:
           chmod +x $top/package/dosbox-x/dosbox-x.app/Contents/MacOS/dosbox-x $top/package/dosbox-x-sdl2/dosbox-x.app/Contents/MacOS/dosbox-x
           $top/package/dosbox-x/dosbox-x.app/Contents/MacOS/dosbox-x -tests
           $top/package/dosbox-x-sdl2/dosbox-x.app/Contents/MacOS/dosbox-x -tests
+      - name: Check that the build can host players from the browser
+        if: steps.osfree.outputs.osfree != 'true'
+        run: |
+          python3 nukemnet/verify-browser-host.py package/dosbox-x/dosbox-x.app/Contents/MacOS/dosbox-x
+          python3 nukemnet/verify-browser-host.py package/dosbox-x-sdl2/dosbox-x.app/Contents/MacOS/dosbox-x
       - name: Package build
         run: |
           top=`pwd`
@@ -184,6 +191,8 @@ jobs:
             VERSION=$(echo "${GITHUB_REF##*/}" | sed -E 's/^dosbox-x-v([0-9]+\.[0-9]+\.[0-9]+(-osfree)?)$/\1/' || echo "unknown")
             echo "VERSION=$VERSION" >> $GITHUB_ENV
           fi
+      - name: Build the browser transport library
+        run: ./build-browsernet.sh
       - name: Build macOS SDL1
         run: |
           top=`pwd`
@@ -215,6 +224,11 @@ jobs:
           chmod +x $top/package/dosbox-x/dosbox-x.app/Contents/MacOS/dosbox-x $top/package/dosbox-x-sdl2/dosbox-x.app/Contents/MacOS/dosbox-x
           $top/package/dosbox-x/dosbox-x.app/Contents/MacOS/dosbox-x -tests
           $top/package/dosbox-x-sdl2/dosbox-x.app/Contents/MacOS/dosbox-x -tests
+      - name: Check that the build can host players from the browser
+        if: steps.osfree.outputs.osfree != 'true'
+        run: |
+          python3 nukemnet/verify-browser-host.py package/dosbox-x/dosbox-x.app/Contents/MacOS/dosbox-x
+          python3 nukemnet/verify-browser-host.py package/dosbox-x-sdl2/dosbox-x.app/Contents/MacOS/dosbox-x
       - name: Package build
         run: |
           top=`pwd`

@@ -13,10 +13,36 @@
 #include <iomanip>
 #if defined(WIN32)
 #include <windows.h>
+#elif defined(MACOSX)
+#include <mach-o/dyld.h>
 #endif
 #include <deque>
 
 namespace {
+// The library is beside the executable. SDL's base path is that folder too,
+// except in a macOS bundle, where it is Contents/Resources.
+std::string executable_folder() {
+#if defined(MACOSX)
+    char path[4096];uint32_t size=sizeof(path);
+    if(_NSGetExecutablePath(path,&size)==0){const std::string file=path;return file.substr(0,file.find_last_of('/')+1);}
+#elif defined(C_SDL2) && C_SDL2
+    if(char *base=SDL_GetBasePath()){const std::string folder=base;SDL_free(base);return folder;}
+#endif
+    return std::string();
+}
+void *load_library(const std::string &path) {
+#if defined(WIN32)
+    // Windows before 10 lacks functions the library needs. It would show its
+    // own error box and stop the game; native networking works without it.
+    const UINT mode=SetErrorMode(SEM_FAILCRITICALERRORS);
+    SetErrorMode(mode|SEM_FAILCRITICALERRORS);
+    void *library=SDL_LoadObject(path.c_str());
+    SetErrorMode(mode);
+    return library;
+#else
+    return SDL_LoadObject(path.c_str());
+#endif
+}
 struct Api {
     void *library = nullptr;
     uint32_t (*api_version)() = nullptr;
@@ -44,14 +70,12 @@ struct Api {
         const char *name = "libdosbox_nn_browsernet.so";
 #endif
         const char *override_path = std::getenv("NN_BROWSER_LIBRARY");
-        if (override_path && *override_path) library = SDL_LoadObject(override_path);
+        if (override_path && *override_path) library = load_library(override_path);
         else {
-#if defined(C_SDL2) && C_SDL2
-            char *base = SDL_GetBasePath();
-            if (base) { library = SDL_LoadObject((std::string(base) + name).c_str()); SDL_free(base); }
-#endif
-            if (!library) library = SDL_LoadObject(name);
-            if (!library) library = SDL_LoadObject((std::string("./src/") + name).c_str());
+            const std::string folder = executable_folder();
+            if (!folder.empty()) library = load_library(folder + name);
+            if (!library) library = load_library(name);
+            if (!library) library = load_library(std::string("./src/") + name);
         }
         if (!library) return;
 #define LOAD(member) member = reinterpret_cast<decltype(member)>(SDL_LoadFunction(library,"nnweb_" #member)); if (!member) { SDL_UnloadObject(library); library = nullptr; return; }

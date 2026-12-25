@@ -104,6 +104,9 @@ jobs:
           export LDFLAGS CPPFLAGS
           ./build-mingw-sdl2
           strip -s $top/src/dosbox-x.exe
+      - name: Build the browser transport library
+        shell: bash
+        run: ./build-browsernet.sh --target i686-pc-windows-msvc
       - name: Package MinGW32 SDL2
         run: |
           top=`pwd`
@@ -114,6 +117,7 @@ jobs:
           mkdir -p $top/package/mingw-build/mingw-sdl2/languages
           sed -e 's/^\(output[ ]*=[ ]*\)default$/\1ttf/;s/^\(windowposition[ ]*=\)[ ]*-/\1 /;s/^\(file access tries[ ]*=[ ]*\)0$/\13/;s/^\(printoutput[ ]*=[ ]*\)png$/\1printer/;s/\(drive data rate limit[ ]*=[ ]*\)-1$/\10/' $top/dosbox-x.reference.conf>$top/package/mingw-build/mingw-sdl2/dosbox-x.conf
           cp $top/src/dosbox-x.exe $top/package/mingw-build/mingw-sdl2/dosbox-x.exe
+          cp $top/src/dosbox_nn_browsernet.dll $top/package/mingw-build/mingw-sdl2/dosbox_nn_browsernet.dll
           cp $top/CHANGELOG $top/package/mingw-build/mingw-sdl2/CHANGELOG.txt
           cp $top/dosbox-x.reference.conf $top/package/mingw-build/mingw-sdl2/dosbox-x.reference.conf
           cp $top/dosbox-x.reference.full.conf $top/package/mingw-build/mingw-sdl2/dosbox-x.reference.full.conf
@@ -139,6 +143,9 @@ jobs:
           fi
           echo "ZIPNAME=$ZIPNAME" >> $GITHUB_ENV
           cd $top
+      - name: Check that the build can host players from the browser
+        shell: bash
+        run: python nukemnet/verify-browser-host.py "package/mingw-build/mingw-sdl2/dosbox-x.exe"
       - name: Upload preview package
         uses: actions/upload-artifact@v7.0.2
         with:

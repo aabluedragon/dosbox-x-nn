@@ -95,6 +95,11 @@ dosbox-x.app: $(MACOS_BINARIES) contrib/macos/dosbox.icns src/tool/mach-o-matic
 	elif [ -f dosbox-x.app/Contents/MacOS/x86_64/dosbox-x ]; then \
 		mv -f dosbox-x.app/Contents/MacOS/x86_64/dosbox-x dosbox-x.app/Contents/MacOS/dosbox-x; \
 	fi
+# The browser transport library, when build-browsernet.sh was run: beside the executable, and signed with it
+	@if [ -f src/libdosbox_nn_browsernet.dylib ]; then \
+		cp -v src/libdosbox_nn_browsernet.dylib dosbox-x.app/Contents/MacOS/ || exit 1; \
+		codesign --remove-signature dosbox-x.app/Contents/MacOS/libdosbox_nn_browsernet.dylib || exit 1; \
+	fi
 # Re-sign the universal binary executable and all the libraries
 	codesign --deep -s - dosbox-x.app/Contents/MacOS/dosbox-x || exit 1
 

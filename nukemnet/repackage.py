@@ -10,6 +10,7 @@ Only the folders NukemNet runs are kept: the SDL2 build on Windows, both SDL bui
 beside the .app so the bundle stays unchanged.
 """
 import hashlib
+import runpy
 import shutil
 import sys
 import zipfile
@@ -26,6 +27,8 @@ keep = {
     'macos-arm64': ['dosbox-x', 'dosbox-x-sdl2'],
 }[platform]
 macos = platform.startswith('macos')
+# Lets players in the browser join a game hosted here. It needs Windows 10, so the Windows XP package has none.
+browsernet = None if platform == 'winxp-ia32' else 'libdosbox_nn_browsernet.dylib' if macos else 'dosbox_nn_browsernet.dll'
 
 if macos:
     inner = sorted(artifact.glob('*.zip'))
@@ -49,12 +52,20 @@ for folder in keep:
     binary = (executable / 'Contents' / 'MacOS' / 'dosbox-x') if macos else executable
     if f'{release}, '.encode() not in binary.read_bytes() and release.encode() + b'\0' not in binary.read_bytes():
         sys.exit(f'{binary} was not built as release {release}: set NN_RELEASE in include/nn_version.h, build again')
+    if browsernet and not (binary.parent / browsernet).is_file():
+        sys.exit(f'{binary.parent / browsernet} is missing: the build has to run build-browsernet.sh')
     shutil.copy2(Path(__file__).parent / 'nn-capabilities.json', stage / folder / 'nn-capabilities.json')
 license_file = next((root / name for name in ['COPYING', 'COPYING.txt'] if (root / name).is_file()), None)
 if license_file:
     shutil.copy2(license_file, stage / 'COPYING')
 elif not macos:
     sys.exit('COPYING is missing')
+if browsernet:
+    notices = Path(__file__).parent / 'linux/licenses/browsernet.txt'
+    runpy.run_path(str(Path(__file__).parent / 'browsernet-licenses.py'))['check'](
+        notices, Path(__file__).parents[1] / 'src/browsernet/Cargo.lock')
+    for folder in keep:
+        shutil.copy2(notices, stage / folder / 'browsernet-licenses.txt')
 (stage / 'README-NUKEMNET.txt').write_text(f'''DOSBox-X (dosbox-x-nn {release}) for NukemNet, {platform}
 Built by the fork's GitHub Actions workflows, from NukemNet's DOSBox-X fork:
 https://github.com/aabluedragon/dosbox-x-nn (commit {commit})

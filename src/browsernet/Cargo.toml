@@ -19,3 +19,4 @@ serde_json = "1"
 [profile.release]
 panic = "abort"
 lto = "thin"
+strip = true

@@ -8,9 +8,9 @@ export RELEASE COMMIT
 TARGET_ARCH=${TARGET_ARCH:-armv7l}
 export TARGET_ARCH
 case "$TARGET_ARCH" in
-    x64) TARGET_TRIPLE=x86_64-linux-gnu; CPU_FLAGS= ;;
-    arm64) TARGET_TRIPLE=aarch64-linux-gnu; CPU_FLAGS= ;;
-    armv7l) TARGET_TRIPLE=arm-linux-gnueabihf; CPU_FLAGS='-march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard' ;;
+    x64) TARGET_TRIPLE=x86_64-linux-gnu; RUST_TARGET=x86_64-unknown-linux-gnu; CPU_FLAGS= ;;
+    arm64) TARGET_TRIPLE=aarch64-linux-gnu; RUST_TARGET=aarch64-unknown-linux-gnu; CPU_FLAGS= ;;
+    armv7l) TARGET_TRIPLE=arm-linux-gnueabihf; RUST_TARGET=armv7-unknown-linux-gnueabihf; CPU_FLAGS='-march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard' ;;
     *) echo "Unsupported architecture: $TARGET_ARCH" >&2; exit 1 ;;
 esac
 mkdir -p /build/src /build/sdl /build/output
@@ -38,6 +38,15 @@ export PKG_CONFIG_LIBDIR=/opt/nn-dosbox/lib/pkgconfig:$PKG_CONFIG_LIBDIR
 export LDFLAGS=-L/opt/nn-dosbox/lib
 ./configure --host=$TARGET_TRIPLE --enable-sdl2 --disable-debug --disable-avcodec --disable-fluidsynth
 make -j4
+# The browser transport library: with it, players in the browser can join a game hosted here.
+RUST=1.99.0
+export RUSTUP_HOME=/build/rustup CARGO_HOME=/build/cargo PATH=/build/cargo/bin:$PATH
+curl -fL --retry 3 https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init -o /build/rustup-init
+printf '%s\n' 'dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13  /build/rustup-init' | sha256sum -c -
+chmod +x /build/rustup-init
+/build/rustup-init -y --no-modify-path --profile minimal --default-toolchain $RUST
+export "CARGO_TARGET_$(echo $RUST_TARGET | tr a-z- A-Z_)_LINKER=$CC"
+./build-browsernet.sh --target $RUST_TARGET
 python3 /recipe/bundle.py
 cp /build/source.tar.gz "/build/output/dosbox-x-nn-$RELEASE-source.tar.gz"
 sh /recipe/collect-sources.sh

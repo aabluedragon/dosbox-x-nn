@@ -213,6 +213,9 @@ jobs:
         run: |
           msbuild -m vs/dosbox-x.sln -t:dosbox-x:Rebuild -p:Configuration="Release SDL2" -p:Platform=ARM64 -p:PostBuildEventUseInBuild=false -p:PlatformToolset=v143
           if (-not(Test-Path -Path bin\ARM64\"Release SDL2"\dosbox-x.exe -PathType Leaf)) {exit 1}
+      - name: Build the browser transport library
+        shell: bash
+        run: ./build-browsernet.sh --target aarch64-pc-windows-msvc
       - name: Package Visual Studio ARM64 SDL2
         shell: bash
         run: |
@@ -224,6 +227,7 @@ jobs:
           mkdir -p $top/package/bin/ARM64/"Release SDL2"/languages
           sed -e 's/^\(output[ ]*=[ ]*\)default$/\1ttf/;s/^\(windowposition[ ]*=\)[ ]*-/\1 /;s/^\(file access tries[ ]*=[ ]*\)0$/\13/;s/^\(printoutput[ ]*=[ ]*\)png$/\1printer/;s/\(drive data rate limit[ ]*=[ ]*\)-1$/\10/' $top/dosbox-x.reference.conf>$top/package/bin/ARM64/"Release SDL2"/dosbox-x.conf
           cp $top/bin/ARM64/"Release SDL2"/dosbox-x.exe $top/package/bin/ARM64/"Release SDL2"/dosbox-x.exe
+          cp $top/src/dosbox_nn_browsernet.dll $top/package/bin/ARM64/"Release SDL2"/dosbox_nn_browsernet.dll
           cp $top/CHANGELOG $top/package/bin/ARM64/"Release SDL2"/CHANGELOG.txt
           cp $top/dosbox-x.reference.conf $top/package/bin/ARM64/"Release SDL2"/dosbox-x.reference.conf
           cp $top/dosbox-x.reference.full.conf $top/package/bin/ARM64/"Release SDL2"/dosbox-x.reference.full.conf
@@ -258,7 +262,24 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: ${{ env.ZIPNAME }}
- 
+
+  # The ARM64 build is made on an x64 machine: this is where it runs.
+  MSBuild_ARM64_CI_check:
+    needs: MSBuild_ARM64_CI_build
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: nukemnet
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: dosbox-x-vsbuild-arm64-*
+          merge-multiple: true
+          path: package
+      - name: Check that the build can host players from the browser
+        shell: bash
+        run: python nukemnet/verify-browser-host.py "package/bin/ARM64/Release SDL2/dosbox-x.exe"
+
   MS2022Build64_CI_build:
     permissions:
       actions: write  # for styfle/cancel-workflow-action to cancel/stop running workflows

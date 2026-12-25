@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import zipfile
@@ -29,7 +30,9 @@ if release.encode() + b'\0' not in (root / 'bin/dosbox-x').read_bytes():
     raise SystemExit(f'dosbox-x was not built as release {release}: set NN_RELEASE in include/nn_version.h')
 directories = [Path(p) for p in ['/opt/nn-dosbox/lib', '/lib/' + triple,
     '/usr/lib/' + triple, '/usr/lib/' + triple + '/pulseaudio']]
-queue = [root / 'bin/dosbox-x']
+# The executable runs through a loader, so it does not find a library beside itself: the launcher's library path has lib/.
+shutil.copy2(source / 'src/libdosbox_nn_browsernet.so', root / 'lib/libdosbox_nn_browsernet.so')
+queue = [root / 'bin/dosbox-x', root / 'lib/libdosbox_nn_browsernet.so']
 packages = {}
 
 def include(name):
@@ -65,6 +68,9 @@ shutil.copy2(source / 'vs/sdl2/LICENSE.txt', root / 'licenses/SDL2.txt')
 for name in ['Nouveau_IBM.ttf', 'SarasaGothicFixed.ttf', 'FREECG98.BMP']:
     shutil.copy2(source / 'contrib/fonts' / name, root / 'bin' / name)
 shutil.copy2(Path(__file__).parent / 'licenses/Sarasa-OFL.txt', root / 'licenses/Sarasa-OFL.txt')
+browsernet = Path(__file__).parent / 'licenses/browsernet.txt'
+runpy.run_path(str(source / 'nukemnet/browsernet-licenses.py'))['check'](browsernet, source / 'src/browsernet/Cargo.lock')
+shutil.copy2(browsernet, root / 'licenses/browsernet.txt')
 (root / 'licenses/Nouveau-IBM.txt').write_text('Nouveau IBM: "Freeware" (embedded font copyright notice).\nDistributed unchanged from DOSBox-X contrib/fonts/Nouveau_IBM.ttf.\n')
 # The C library, its loader and what has to match the system's graphics drivers go to lib/core. With them the build
 # runs on old distributions, but it cannot load the system's OpenGL drivers (they need the system's newer C library),
@@ -101,6 +107,7 @@ Built from NukemNet's DOSBox-X fork, which is based on DOSBox-X {upstream} and l
 Requires Linux {arch} and an X11/XWayland display. ARMv7 requires VFPv3-D16 (hard float).
 Run ./dosbox-x. No root installation or FUSE is required.
 Non-debug build with SDL 2.32.10, IPX, ENet serial, SLIRP, overlays, and the dynamic CPU core.
+lib/libdosbox_nn_browsernet.so lets players in the browser join a game hosted here (Rust, src/browsernet in the source).
 The fork receives full Ethernet IPX frames (needed for Windows 95 multiplayer) and adds
 guest-controlled turbo so Windows 95 can restore normal speed before launching a game.
 The default is software video output for compatibility. Later -conf options can override it.

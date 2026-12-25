@@ -9,8 +9,17 @@ or incoming WebTransport sessions. A native guest uses its original game UDP
 socket for ICE, DTLS, SCTP and optional QUIC signaling. No additional emulator
 listening port is opened.
 
-Build the native executable normally, then run `./build-browsernet.sh`. Keep
-`libdosbox_nn_browsernet.so` (or its platform equivalent) beside the executable.
+NukemNet's packages contain the transport library from release 20261225 on,
+except the Windows XP one: the library needs Windows 10. On Windows 7 and 8 the
+emulator runs without it, for native players only.
+
+For a local build, build the native executable normally, then run
+`./build-browsernet.sh` (`--target <Rust target>` cross-compiles). Keep
+`libdosbox_nn_browsernet.so` (or its platform equivalent) beside the executable;
+in a macOS bundle that is `Contents/MacOS`, where `make dosbox-x.app` puts it.
+The Linux package keeps it in `lib/`: its launcher starts the executable through
+a loader, so only the library path leads there. `verify-browser-host.py
+<executable>` checks that a build can host players from the browser.
 The script also builds `dosbox-nn-signaling`. Build WASM with `./build-wasm.sh`
 and serve `web/` over HTTPS (HTTP is sufficient on localhost).
 

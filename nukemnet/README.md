@@ -781,8 +781,14 @@ more than three computers.
 2. Run the *NukemNet Linux packages* workflow and the standard MinGW 64-bit, MinGW 32-bit, 64-bit
    Visual Studio (ARM64 job) and macOS workflows. Each standard workflow cancels its own earlier runs
    when it starts, so avoid pushing while they run.
-3. Repackage the Windows and macOS artifacts with `nukemnet/repackage.py`, copy the Linux outputs, and
-   upload everything with a `dosbox-x-nn-<release>.sha256` file to `storage.nukemnet.com/misc/dosbox-x-nn/`.
+   Each of them also builds the browser transport library (`build-browsernet.sh`), puts it beside the emulator and
+   checks with `nukemnet/verify-browser-host.py` that the result can host players from the browser. ARM64 Windows is
+   checked in a job of its own, on an ARM64 machine; for the ARM Linux packages run the check with QEMU (see
+   `nukemnet/linux/README.md`). The Windows XP package has no library: it needs Windows 10. After a change of
+   `src/browsernet/Cargo.lock`, run `python3 nukemnet/browsernet-licenses.py` and commit the notices it writes.
+3. Repackage the Windows and macOS artifacts with `nukemnet/repackage.py` (it refuses a build without the library),
+   copy the Linux outputs, and upload everything with a `dosbox-x-nn-<release>.sha256` file to
+   `storage.nukemnet.com/misc/dosbox-x-nn/`.
 4. Write the signed release list from the checksum file in NukemNet's `app/` folder,
    `node snippets/dosbox-x-nn-manifest.js dosbox-x-nn-<release>.sha256 latest.json` (it uses the app update signing
    key), and upload it as `storage.nukemnet.com/misc/dosbox-x-nn/latest.json` after the packages. Running NukemNet

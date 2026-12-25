@@ -30,5 +30,10 @@ packet without truncation. For other architectures add `--qemu qemu-arm --loader
 (ARMv7) or `--qemu qemu-aarch64 --loader ld-linux-aarch64.so.1` (ARM64). It does not replace a
 Windows 95 multiplayer test.
 
+`../verify-browser-host.py /path/to/package/dosbox-x` checks that players in the browser can join a game hosted
+by the package. For other architectures it takes the command that goes before the executable:
+`../verify-browser-host.py <package>/bin/dosbox-x qemu-aarch64 <package>/lib/core/ld-linux-aarch64.so.1 --library-path
+<package>/lib:<package>/lib/core` (ARMv7: `qemu-arm` and `ld-linux-armhf.so.3`).
+
 Publish each package with its build recipe, the source archive, the dependency source archive and
 checksums under `https://storage.nukemnet.com/misc/dosbox-x-nn/`.
