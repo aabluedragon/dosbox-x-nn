@@ -417,18 +417,15 @@ public:
 
 	bool writeb_checked(PhysPt addr,uint8_t val) override {
 		work(addr);
-		mem_writeb(addr,val);
-		return false;
+		return mem_writeb_checked(addr,val);
 	}
 	bool writew_checked(PhysPt addr,uint16_t val) override {
 		work(addr);
-		mem_writew(addr,val);
-		return false;
+		return mem_writew_checked(addr,val);
 	}
 	bool writed_checked(PhysPt addr,uint32_t val) override {
 		work(addr);
-		mem_writed(addr,val);
-		return false;
+		return mem_writed_checked(addr,val);
 	}
 };
 
@@ -633,8 +630,7 @@ public:
 		if (hack_check(addr)) {
 			LOG_MSG("Page attributes modified without clear");
 			PAGING_ClearTLB();
-			mem_writew(addr,val); // TODO this makes us recursive again?
-			return false;
+			return mem_writew_checked(addr,val);
 		}
 		Exception(addr, true, true);
 		return true;
@@ -769,18 +765,15 @@ public:
 		}
 	bool writeb_checked(PhysPt addr,uint8_t val) override {
 		if (InitPage(addr, true, true)) return true;
-		mem_writeb(addr,val);
-		return false;
+		return mem_writeb_checked(addr,val);
 	}
 	bool writew_checked(PhysPt addr,uint16_t val) override {
 		if (InitPage(addr, true, true)) return true;
-		mem_writew(addr,val);
-			return false;
+		return mem_writew_checked(addr,val);
 		}
 	bool writed_checked(PhysPt addr,uint32_t val) override {
 		if (InitPage(addr, true, true)) return true;
-		mem_writed(addr,val);
-		return false;
+		return mem_writed_checked(addr,val);
 	}
 	bool InitPage(PhysPt lin_addr, bool writing, bool prepare_only) {
 		const PageNum lin_page = PageNum(lin_addr >> 12);
@@ -980,7 +973,26 @@ Bitu PAGING_GetDirBase(void) {
 	return paging.cr3;
 }
 
+#if defined(__EMSCRIPTEN__)
+/* What the dynamic core remembers by linear address holds while this number is
+ * the same (drc_dispatch_gen): it stands for one state of the address mapping.
+ * User and kernel mode have one each, for an interrupt goes from one to the
+ * other and back without anything being mapped anew. */
+extern "C" uint32_t drc_dispatch_gen;
+static uint32_t paging_code_gen[2] = { 1, 2 };
+void PAGING_ForgetCode(void) {
+	static uint32_t last = 2;
+	paging_code_gen[0] = ++last;
+	paging_code_gen[1] = ++last;
+	drc_dispatch_gen = paging_code_gen[cpu.cpl==3 ? 1 : 0];
+}
+#define PAGING_FORGET_CODE() PAGING_ForgetCode()
+#else
+#define PAGING_FORGET_CODE()
+#endif
+
 void PAGING_InitTLB(void) {
+	PAGING_FORGET_CODE();
 	for (Bitu i=0;i<TLB_SIZE;i++) {
 		paging.tlb.read[i]=nullptr;
 		paging.tlb.write[i]=nullptr;
@@ -994,6 +1006,7 @@ void PAGING_InitTLB(void) {
 }
 
 void PAGING_ClearTLB(void) {
+	if (paging.enabled) PAGING_FORGET_CODE();
 //	LOG_MSG("CLEAR                          m% 4u, kr% 4u, krw% 4u, ur% 4u",
 //		paging.links.used, paging.kro_links.used, paging.krw_links.used, paging.ure_links.used);
 
@@ -1012,6 +1025,7 @@ void PAGING_ClearTLB(void) {
 }
 
 void PAGING_UnlinkPages(PageNum lin_page,PageNum pages) {
+	if (paging.enabled) PAGING_FORGET_CODE();
 	for (;pages>0;pages--) {
 		paging.tlb.read[lin_page]=nullptr;
 		paging.tlb.write[lin_page]=nullptr;
@@ -1020,13 +1034,6 @@ void PAGING_UnlinkPages(PageNum lin_page,PageNum pages) {
 		lin_page++;
 	}
 }
-
-#if defined(__EMSCRIPTEN__)
-extern "C" uint32_t drc_dispatch_gen;	// what the dynamic core remembers by linear address
-#define PAGING_FORGET_CODE() drc_dispatch_gen++
-#else
-#define PAGING_FORGET_CODE()
-#endif
 
 void PAGING_MapPage(PageNum lin_page,PageNum phys_page) {
 	PAGING_FORGET_CODE();
@@ -1154,6 +1161,10 @@ void PAGING_SwitchCPL(bool isUser) {
 //	LOG_MSG("SWCPL u%d kr%d, krw%d, ur%d",
 //		isUser, paging.kro_links.used, paging.krw_links.used, paging.ure_links.used);
 	
+#if defined(__EMSCRIPTEN__)
+	drc_dispatch_gen = paging_code_gen[isUser ? 1 : 0];
+#endif
+
 	// this function is worth optimizing
 	// some of this cold be pre-stored?
 
@@ -1436,11 +1447,7 @@ void PAGING_SetWP(bool wp) {
 int CPU_IsDynamicCore(void);
 
 void PAGING_Enable(bool enabled) {
-#if defined(__EMSCRIPTEN__)
-	/* the dynrec dispatch cache resolves by linear address and is only
-	 * valid while paging is off; toggling paging retires every entry */
-	drc_dispatch_gen++;
-#endif
+	PAGING_FORGET_CODE();
 	/* If paging is disabled, we work from a default paging table */
 	if (paging.enabled==enabled) return;
 	paging.enabled=enabled;

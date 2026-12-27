@@ -2303,6 +2303,16 @@ static uint32_t DRC_CALL_CONV dynrec_grp8_imm(uint32_t val,uint32_t op_bit) {
 	return val;                      /* BT */
 }
 
+/* The same with the index in a register, which can reach past the operand in memory: where that is */
+static uint32_t DRC_CALL_CONV dynrec_bit_addr_word(uint32_t addr,uint32_t bit) DRC_FC;
+static uint32_t DRC_CALL_CONV dynrec_bit_addr_word(uint32_t addr,uint32_t bit) {
+	return addr + (uint32_t)(((int16_t)bit >> 4) * 2);
+}
+static uint32_t DRC_CALL_CONV dynrec_bit_addr_dword(uint32_t addr,uint32_t bit) DRC_FC;
+static uint32_t DRC_CALL_CONV dynrec_bit_addr_dword(uint32_t addr,uint32_t bit) {
+	return addr + (uint32_t)(((int32_t)bit >> 5) * 4);
+}
+
 /* LAR/LSL Gv,Ew: CPU_LAR/CPU_LSL update their out-parameter only when the
  * selector passes its checks (ZF set), so the current destination value is
  * staged in readdata and written back unconditionally. */

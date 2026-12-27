@@ -70,6 +70,16 @@ a block that calls an unknown helper stays out of regions. Helpers that read the
   then saves registers around the calls there and not on the way everything else takes. About 10% in Shadow Warrior.
 - Patched code (the Build engine switches instructions a hundred times a second) is put aside with its functions and taken
   back when its bytes return.
+- **Floating point in regions** (`region_fpu_wasm.h`): the x87 stack's registers are locals too. That needs the stack's
+  top and which registers hold numbers to be known at every place, so a place reached with different ones becomes several
+  nodes (at most `RGN_FPU_COPIES` each); where that is too much, the unit's state is written back and helpers do the work,
+  as in blocks. `rgn_fpu_ops` lists what is translated. After three failed tries at one place its regions do without.
+  `__drcTune.fpu = 0` switches it off. Precision is the interpreter's: this build computes with 64-bit doubles.
+- An instruction that neither stage translates goes to the interpreter and ends the block, which costs far more than the
+  instruction. When a game is slow, count those first: Quake left the core 150,000 times a second for `bts`/`btr`,
+  Tyrian 86,000 times for `xlat` (both translated since). What is left is rare (`bsf`, `bswap`, `lss`, `rep cmps`).
+- Writes to mode 13h and Mode X go to video memory directly (`VGA_QuickWriteB` and so on, `vga_memory.cpp`) instead of
+  through two function tables.
 - With paging on (Windows 95) the core stands aside for the interpreter, as on every platform. Its speed depends on where
   the linker puts the page tables that every memory access looks up: `paging` is kept on a page boundary (`paging.cpp`),
   since new tables elsewhere had moved it and cost Windows 95 10 to 15%. Measure a Windows 95 game too after a change.
@@ -90,8 +100,23 @@ Measured in Chrome 159 on a desktop PC, December 2026, with `cycles=max`, before
 | Wacky Wheels, menu | 97% of real time | 100%, frames evenly spaced |
 | Necrodome shareware (Windows 95) | 82-103 MIPS | the same |
 
-Checked with programs of random instructions (integer, FPU, 16 and 32 bits, patched code) whose registers, flags and
-memory were compared between blocks and regions.
+And after floating point in regions, bit tests, `xlat` and the direct writes to video memory, on the same PC under load:
+
+| Game | Regions without them | With them |
+|------|--------|-------|
+| Quake shareware, `timedemo demo1` | 45 frames/s, 22.0 s | 82 frames/s, 12.6 s |
+| Doom shareware, `-timedemo demo3` | 186 frames/s | 227 frames/s |
+| Necrodome shareware (Windows 95) | 92 MIPS | 91 MIPS |
+
+### Checking the core
+
+`tests/cpu_random_program.py <seed> <16|32> <kernels> <out.asm> [def] [fp] [bt] [pg]` writes a DOS program of random
+instructions (nasm makes it a .COM) that prints a checksum of registers, flags and memory per kernel. The interpreter,
+blocks (`__drcNoRegions = 1`) and regions have to print the same ones with `core=normal` and `core=dynamic`; each
+difference so far was a fault, several of them older than this core and in the desktop builds too. `def` keeps flags that
+Intel leaves undefined out of it, `fp` adds x87 instructions, `bt` favours bit tests, `pg` runs in ring 3 with pages that
+go away. Two things may differ: with `pg fp` the handler takes the unit for itself, and a page fault inside an x87
+instruction runs the handler within it here; and the desktop computes with 80 bits, so `fp` compares only web builds.
 
 ## HLS streaming and command privacy
 

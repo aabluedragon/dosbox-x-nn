@@ -95,8 +95,70 @@ void fpu_Push(const FPU_Reg_80& input)
 #endif
 }
 
+#if FPU_EXACT_F64
+/* Short ways for ordinary numbers (zero, or normal as a double). A value a double holds exactly is kept as only that
+ * (use80 off): everything computed, compared or stored from it is the same as from its 80-bit form, which costs far more
+ * to make. Anything else (NaN, infinity, denormals, an empty register, a full stack) goes the long way. The region
+ * compiler (core_dynrec/region_fpu_wasm.h) generates the same operations. */
+static inline bool fpu_PushExact(double value)
+{
+    const auto top = (TOP - 1) & 7;
+    if (fpu.regvalid[top]) return false;
+    TOP = top;
+    fpu.regs[top].v = value;
+    fpu.use80[top] = false;
+    fpu.regvalid[top] = true;
+    fpu.sw.C1 = 0;
+    return true;
+}
+
+/* rounded to single precision; false for what overflows or could be denormal */
+static inline bool fpu_RoundToF32(double value, FPU_Reg_32& result, bool& inexact, bool& rounded_up)
+{
+    if (fpu.cw.roundMode() != FPUControlWord::RoundMode::Nearest) return false;
+    result.v = static_cast<float>(value);
+    const auto exponent = (result.raw >> 23u) & 0xffu;
+    if (exponent - 2u >= 253u && value != 0) return false;
+    const auto back = static_cast<double>(result.v);
+    inexact = back != value;
+    rounded_up = std::fabs(back) > std::fabs(value);
+    return true;
+}
+
+/* rounded to an integer within the limits */
+static inline bool fpu_RoundToInteger(double value, double lowest, double highest, int32_t& result,
+                                      bool& inexact, bool& rounded_up)
+{
+    double rounded;
+    switch (fpu.cw.roundMode()) {
+    case FPUControlWord::RoundMode::Nearest: rounded = std::nearbyint(value); break;
+    case FPUControlWord::RoundMode::Down:    rounded = std::floor(value); break;
+    case FPUControlWord::RoundMode::Up:      rounded = std::ceil(value); break;
+    default:                                 rounded = std::trunc(value); break;
+    }
+    if (!(rounded >= lowest && rounded <= highest)) return false;
+    result = static_cast<int32_t>(rounded);
+    inexact = rounded != value;
+    rounded_up = std::fabs(rounded) > std::fabs(value);
+    return true;
+}
+
+/* the flags of a rounded store; false when it must not be done */
+static inline bool fpu_NoteRounding(bool inexact, bool rounded_up)
+{
+    fpu.sw.C1 = rounded_up;
+    if (!inexact) return true;
+    fpu.sw.PE = 1;
+    return !fpu_detail::CheckException();
+}
+#endif
+
 static void fpu_PushReal(const FPU_Reg_32& source)
 {
+#if FPU_EXACT_F64
+    const auto exponent = (source.raw >> 23u) & 0xffu;
+    if ((exponent - 1u < 0xfeu || (source.raw << 1u) == 0) && fpu_PushExact(source.v)) return;
+#endif
     FPU_Reg_80 value;
     const auto denormal = IsSubnormal(source);
     const auto signaling_nan = IsSNaN(source);
@@ -108,6 +170,9 @@ static void fpu_PushReal(const FPU_Reg_32& source)
 
 static void fpu_PushReal(const FPU_Reg_64& source)
 {
+#if FPU_EXACT_F64
+    if (fpu_detail::IsOrdinary(source) && fpu_PushExact(source.v)) return;
+#endif
     FPU_Reg_80 value;
     const auto denormal = IsSubnormal(source);
     const auto signaling_nan = IsSNaN(source);
@@ -162,6 +227,13 @@ void FPU_F2XM1()
 
 void FPU_FADD(int op1, int op2)
 {
+#if FPU_EXACT_F64
+    if (fpu_detail::IsPlain(op1) && fpu_detail::IsPlain(op2)) {
+        fpu.regs[op1].v += fpu.regs[op2].v;
+        (void)fpu_detail::CheckException();
+        return;
+    }
+#endif
     if (fpu_detail::CheckInputs(op1, op2)) return;
 
     if (fpu_detail::InputIsInfinity(op1) &&
@@ -374,6 +446,13 @@ void FPU_FCOS()
 
 void FPU_FDIV(int op1, int op2)
 {
+#if FPU_EXACT_F64
+    if (fpu_detail::IsPlain(op1) && fpu_detail::IsPlain(op2) && fpu.regs[op2].v != 0) {
+        fpu.regs[op1].v /= fpu.regs[op2].v;
+        (void)fpu_detail::CheckException();
+        return;
+    }
+#endif
     if (fpu_detail::CheckInputs(op1, op2)) return;
 
     if ((fpu_detail::InputIsZero(op1) &&
@@ -419,6 +498,13 @@ void FPU_FDIV_EA(int op1)
 
 void FPU_FDIVR(int op1, int op2)
 {
+#if FPU_EXACT_F64
+    if (fpu_detail::IsPlain(op1) && fpu_detail::IsPlain(op2) && fpu.regs[op1].v != 0) {
+        fpu.regs[op1].v = fpu.regs[op2].v / fpu.regs[op1].v;
+        (void)fpu_detail::CheckException();
+        return;
+    }
+#endif
     if (fpu_detail::CheckInputs(op1, op2)) return;
 
     if ((fpu_detail::InputIsZero(op1) &&
@@ -485,6 +571,9 @@ void FPU_FINIT()
 
 void FPU_FLD(int src)
 {
+#if FPU_EXACT_F64
+    if (fpu_detail::IsPlain(src) && fpu_PushExact(fpu.regs[src].v)) return;
+#endif
     fpu.sw.C1 = 0;
     fpu_detail::StackValid(src);
 
@@ -511,7 +600,9 @@ void FPU_FLD_F32_EA(PhysPt addr)
 #else
     fpu.regs[8].v = static_cast<double>(val.v);
     fpu.use80[8] = false;
+#if !FPU_EXACT_F64
     float80::convertFrom(fpu.regs_80[8], val); // the C_FPU_X86 core computes from the 80-bit copy
+#endif
 #endif
     if (IsSNaN(val)) {
         fpu.sw.IE = 1;
@@ -537,7 +628,9 @@ void FPU_FLD_F64_EA(PhysPt addr)
 #else
     fpu.regs[8].v = val.v;
     fpu.use80[8] = false;
+#if !FPU_EXACT_F64
     float80::convertFrom(fpu.regs_80[8], val); // see FPU_FLD_F32_EA
+#endif
 #endif
     if (IsSNaN(val)) {
         fpu.sw.IE = 1;
@@ -558,6 +651,9 @@ void FPU_FLD_I16(PhysPt addr)
 {
     FPU_Reg_80 val;
     int64_t integer = static_cast<int16_t>(mem_readw(addr));
+#if FPU_EXACT_F64
+    if (fpu_PushExact(static_cast<double>(integer))) return;
+#endif
     float80::convertFrom(val, integer);
     fpu.sw.C1 = 0;
     fpu_Push(val);
@@ -567,6 +663,11 @@ void FPU_FLD_I16_EA(PhysPt addr)
 {
     int64_t integer = static_cast<int16_t>(mem_readw(addr));
     fpu.ea_denormal = false;
+#if FPU_EXACT_F64
+    fpu.regs[8].v = static_cast<double>(integer);
+    fpu.use80[8] = false;
+    return;
+#endif
     float80::convertFrom(fpu.regs_80[8], integer);
 #ifndef HAS_LONG_DOUBLE
     fpu.regs[8].v = float80::convertToDouble(fpu.regs_80[8]);
@@ -578,6 +679,9 @@ void FPU_FLD_I32(PhysPt addr)
 {
     FPU_Reg_80 val;
     int64_t integer = static_cast<int32_t>(mem_readd(addr));
+#if FPU_EXACT_F64
+    if (fpu_PushExact(static_cast<double>(integer))) return;
+#endif
     float80::convertFrom(val, integer);
     fpu.sw.C1 = 0;
     fpu_Push(val);
@@ -587,6 +691,11 @@ void FPU_FLD_I32_EA(PhysPt addr)
 {
     int64_t integer = static_cast<int32_t>(mem_readd(addr));
     fpu.ea_denormal = false;
+#if FPU_EXACT_F64
+    fpu.regs[8].v = static_cast<double>(integer);
+    fpu.use80[8] = false;
+    return;
+#endif
     float80::convertFrom(fpu.regs_80[8], integer);
 #ifndef HAS_LONG_DOUBLE
     fpu.regs[8].v = float80::convertToDouble(fpu.regs_80[8]);
@@ -598,6 +707,10 @@ void FPU_FLD_I64(PhysPt addr)
 {
     FPU_Reg_80 val;
     int64_t integer = mem_readq(addr);
+#if FPU_EXACT_F64
+    constexpr int64_t exact = 1LL << 53;
+    if (integer >= -exact && integer <= exact && fpu_PushExact(static_cast<double>(integer))) return;
+#endif
     float80::convertFrom(val, integer);
     fpu.sw.C1 = 0;
     fpu_Push(val);
@@ -616,6 +729,9 @@ void FPU_FLD_I64_EA(PhysPt addr)
 
 void FPU_FLD1()
 {
+#if FPU_EXACT_F64
+    if (fpu_PushExact(1.0)) return;
+#endif
     FPU_Reg_80 val;
     val.raw = float80::const1;
     fpu.sw.C1 = 0;
@@ -755,6 +871,9 @@ void FPU_FLDPI()
 
 void FPU_FLDZ()
 {
+#if FPU_EXACT_F64
+    if (fpu_PushExact(0.0)) return;
+#endif
     FPU_Reg_80 val = {};
     fpu.sw.C1 = 0;
     fpu_Push(val);
@@ -762,6 +881,13 @@ void FPU_FLDZ()
 
 void FPU_FMUL(int op1, int op2)
 {
+#if FPU_EXACT_F64
+    if (fpu_detail::IsPlain(op1) && fpu_detail::IsPlain(op2)) {
+        fpu.regs[op1].v *= fpu.regs[op2].v;
+        (void)fpu_detail::CheckException();
+        return;
+    }
+#endif
     if (fpu_detail::CheckInputs(op1, op2)) return;
 
     if ((fpu_detail::InputIsZero(op1) &&
@@ -997,13 +1123,8 @@ void FPU_FRNDINT()
         if (!std::isfinite(input)) return input;
 
         switch (fpu.cw.roundMode()) {
-        case FPUControlWord::RoundMode::Nearest: {
-            const auto lower = std::floor(input);
-            const auto fraction = input - lower;
-            if (fraction > 0.5) return lower + 1;
-            if (fraction < 0.5) return lower;
-            return std::fmod(std::fabs(lower), 2) == 0 ? lower : lower + 1;
-        }
+        case FPUControlWord::RoundMode::Nearest:
+            return std::nearbyint(input);
         case FPUControlWord::RoundMode::Down:
             return std::floor(input);
         case FPUControlWord::RoundMode::Up:
@@ -1266,6 +1387,14 @@ void FPU_FSAVE(PhysPt addr, bool op16)
 
 void FPU_FST_F32(PhysPt addr)
 {
+#if FPU_EXACT_F64
+    FPU_Reg_32 rounded;
+    bool inexact, rounded_up;
+    if (fpu_detail::IsPlain(TOP) && fpu_RoundToF32(fpu.regs[TOP].v, rounded, inexact, rounded_up)) {
+        if (fpu_NoteRounding(inexact, rounded_up)) mem_writed(addr, rounded.raw);
+        return;
+    }
+#endif
     fpu_detail::StackValid(TOP);
 
     FPU_Reg_32 result = {};
@@ -1336,6 +1465,14 @@ void FPU_FST_F80(PhysPt addr)
 
 void FPU_FST_I16(PhysPt addr)
 {
+#if FPU_EXACT_F64
+    int32_t rounded;
+    bool inexact, rounded_up;
+    if (fpu_detail::IsPlain(TOP) && fpu_RoundToInteger(fpu.regs[TOP].v, -32768.0, 32767.0, rounded, inexact, rounded_up)) {
+        if (fpu_NoteRounding(inexact, rounded_up)) mem_writew(addr, static_cast<uint16_t>(rounded));
+        return;
+    }
+#endif
     fpu_detail::StackValid(TOP);
     FPU_Reg_80 value = {};
     fpu_GetST80(value);
@@ -1372,6 +1509,14 @@ void FPU_FISTTP_I16(PhysPt addr)
 
 void FPU_FST_I32(PhysPt addr)
 {
+#if FPU_EXACT_F64
+    int32_t rounded;
+    bool inexact, rounded_up;
+    if (fpu_detail::IsPlain(TOP) && fpu_RoundToInteger(fpu.regs[TOP].v, -2147483648.0, 2147483647.0, rounded, inexact, rounded_up)) {
+        if (fpu_NoteRounding(inexact, rounded_up)) mem_writed(addr, static_cast<uint32_t>(rounded));
+        return;
+    }
+#endif
     fpu_detail::StackValid(TOP);
     FPU_Reg_80 value = {};
     fpu_GetST80(value);
@@ -1440,6 +1585,13 @@ void FPU_FISTTP_I64(PhysPt addr)
 
 void FPU_FSUB(int op1, int op2)
 {
+#if FPU_EXACT_F64
+    if (fpu_detail::IsPlain(op1) && fpu_detail::IsPlain(op2)) {
+        fpu.regs[op1].v -= fpu.regs[op2].v;
+        (void)fpu_detail::CheckException();
+        return;
+    }
+#endif
     if (fpu_detail::CheckInputs(op1, op2)) return;
 
     if (fpu_detail::InputIsInfinity(op1) &&
@@ -1475,6 +1627,13 @@ void FPU_FSUB_EA(int op1)
 
 void FPU_FSUBR(int op1, int op2)
 {
+#if FPU_EXACT_F64
+    if (fpu_detail::IsPlain(op1) && fpu_detail::IsPlain(op2)) {
+        fpu.regs[op1].v = fpu.regs[op2].v - fpu.regs[op1].v;
+        (void)fpu_detail::CheckException();
+        return;
+    }
+#endif
     if (fpu_detail::CheckInputs(op1, op2)) return;
 
     if (fpu_detail::InputIsInfinity(op1) &&

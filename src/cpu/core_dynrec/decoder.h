@@ -323,6 +323,10 @@ restart_prefix:
 				case 0xba:
 					if (!dyn_grp8_imm()) goto illegalopcode;
 					break;
+				// and with the index in a register
+				case 0xa3:case 0xab:case 0xb3:case 0xbb:
+					if (!dyn_bit_ev_gv((dual_code>>3)&7)) goto illegalopcode;
+					break;
 #endif
 
 				// sign-extending moves
@@ -560,7 +564,11 @@ restart_prefix:
 //		case 0xd5: AAD missing
 
 //		case 0xd6: SALC missing
+#if defined(__EMSCRIPTEN__)
+		case 0xd7:dyn_xlat();break;
+#else
 //		case 0xd7: XLAT missing
+#endif
 
 
 #ifdef CPU_FPU

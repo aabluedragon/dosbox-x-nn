@@ -4374,12 +4374,9 @@ public:
 
 		::disk_data_rate = section->Get_int("hard drive data rate limit");
 		::floppy_data_rate = section->Get_int("floppy drive data rate limit");
-		if (::disk_data_rate < 0) {
-			if (pcibus_enable)
-				::disk_data_rate = 8333333; /* Probably an average IDE data rate for mid 1990s PCI IDE controllers in PIO mode */
-			else
-				::disk_data_rate = 3500000; /* Probably an average IDE data rate for early 1990s ISA IDE controllers in PIO mode */
-		}
+		/* DOSBox-X-NN: no limit unless one is set. Upstream has 8333333 here (3500000 without a PCI bus), and the game
+		 * waits that long at every read, also at those it does while it is played */
+		if (::disk_data_rate < 0) ::disk_data_rate = 0;
 		if(::floppy_data_rate < 0) {
 			::floppy_data_rate = 22400; // 175 kbps
 		}

@@ -5001,6 +5001,9 @@ bool MMX_CoprocessorException(void) {
 		return true;
 	}
 
+#if C_FPU
+	FPU_PrepareMMX();
+#endif
 	return false;
 }
 

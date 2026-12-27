@@ -166,7 +166,7 @@ EM_JS(void, drc_note_bail, (int reason), {
 EM_JS(void, drc_note_op, (int b0, int b1, int b2), {
     if (!Module.__drcOps) Module.__drcOps = {};
     const k = b0.toString(16) + ':' + b1.toString(16) + ':' + b2.toString(16);
-    Module.__drcOps[k] = (Module.__drcOps[k] || 0) + 1;
+    Module.__drcOps[k] = (Module.__drcOps[k] || 0) + 16;
 });
 
 /* diagnostic: histogram of self-modifying-code invalidations, keyed by
@@ -1615,6 +1615,22 @@ static CacheBlockDynRec* drc_closing_block = NULL;
 
 /* translate the IR in [start,end) and hand it to the JS compiler.
  * returns the tagged xstart value (DRC_XSTART_TAG on failure keeps idx 0). */
+/* The tables are used again only as tables: a block that is discarded while it
+ * runs (a string instruction that writes over the code after it) may still
+ * write to its own. */
+static std::vector<uint32_t*> drc_free_targets;
+static uint32_t* drc_new_targets(void) {
+    const uint32_t size = DRC_TARGETS + 1;
+    if (drc_free_targets.empty()) {
+        uint32_t* more = (uint32_t*)malloc(64 * size * 4);
+        if (!more) return NULL;
+        for (uint32_t i = 0; i < 64; i++) drc_free_targets.push_back(more + i * size);
+    }
+    uint32_t* t = drc_free_targets.back(); drc_free_targets.pop_back();
+    memset(t, 0, size * 4);
+    return t;
+}
+
 static uint32_t drc_translate_and_compile(uint8_t* start, uint8_t* end) {
     const DRCIRRec* first = (const DRCIRRec*)start;
     const DRCIRRec* last  = (const DRCIRRec*)end;
@@ -2007,12 +2023,12 @@ static void cache_block_closing(uint8_t* block_start,Bitu block_size) {
     const DRCIRRec* first = (const DRCIRRec*)block_start, *last = (const DRCIRRec*)(block_start + len);
     b->drc.targets = NULL;
     for (const DRCIRRec* r = first; r < last && !b->drc.targets; r++)
-        if (r->op == DRCIR_RETDISP && !drc_is_return(first, last)) b->drc.targets = (uint32_t*)calloc(DRC_TARGETS + 1, 4);
+        if (r->op == DRCIR_RETDISP && !drc_is_return(first, last)) b->drc.targets = drc_new_targets();
     b->drc.fn = drc_translate_and_compile(block_start, block_start + len);
     b->cache.xstart = (uint8_t*)(uintptr_t)b->drc.fn;
     b->drc.ir_len = (uint32_t)len;
     b->drc.ip = (uint32_t)SegPhys(cs) + reg_eip;
-    b->drc.fit = b->drc.hot = 0;
+    b->drc.fit = b->drc.hot = b->drc.fpu = 0;
     b->drc.own = NULL;
     b->drc.heat = b->drc.heat0 = drc_region_heat(b->drc.ip);
     drc_closing_block = NULL;
@@ -2034,7 +2050,7 @@ static uint8_t* drc_compile_range(uint8_t* start, uint8_t* end) {
 static void drc_release_block_code(CacheBlockDynRec* block) {
     drc_regions_forget(block);
     free(block->drc.bytes);
-    free(block->drc.targets);
+    if (block->drc.targets) drc_free_targets.push_back(block->drc.targets);
     block->drc.bytes = NULL;
     block->drc.targets = NULL;
     uint32_t v = (uint32_t)(uintptr_t)block->cache.xstart;

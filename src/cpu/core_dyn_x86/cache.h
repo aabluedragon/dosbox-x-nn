@@ -100,6 +100,13 @@ public:
 				CacheBlock * nextblock=block->hash.next;
 				if (start<=block->page.end && end>=block->page.start) {
 					if (ip_point<=block->page.end && ip_point>=block->page.start) is_current_block=true;
+					// the rest of a block that started in the page before: is that the one that runs?
+					if (!block->hash.index && block->crossblock && block->crossblock->page.handler) {
+						const CacheBlock * first=block->crossblock;
+						const uint32_t ip=ip_point+((uint32_t)phys_page<<12);
+						const uint32_t page=(uint32_t)first->page.handler->phys_page<<12;
+						if (ip>=page+first->page.start && ip<=page+first->page.end) is_current_block=true;
+					}
 					block->Clear();
 				}
 				block=nextblock;

@@ -743,13 +743,23 @@ bool DRC_CALL_CONV mem_readb_checked_drc(PhysPt address) {
 	}
 }
 
+#if defined(__EMSCRIPTEN__)
+bool VGA_QuickWriteB(LinearPt addr,uint8_t val);	// vga_memory.cpp
+bool VGA_QuickWriteW(LinearPt addr,uint16_t val);
+bool VGA_QuickWriteD(LinearPt addr,uint32_t val);
+#endif
+
 bool DRC_CALL_CONV mem_writeb_checked_drc(PhysPt address,uint8_t val) DRC_FC;
 bool DRC_CALL_CONV mem_writeb_checked_drc(PhysPt address,uint8_t val) {
 	HostPt tlb_addr=get_tlb_write(address);
 	if (tlb_addr) {
 		host_writeb(tlb_addr+address,val);
 		return false;
-	} else return get_tlb_writehandler(address)->writeb_checked(address,val);
+	}
+#if defined(__EMSCRIPTEN__)
+	if (VGA_QuickWriteB(address,val)) return false;
+#endif
+	return get_tlb_writehandler(address)->writeb_checked(address,val);
 }
 
 bool DRC_CALL_CONV mem_readw_checked_drc(PhysPt address) DRC_FC;
@@ -781,7 +791,11 @@ bool DRC_CALL_CONV mem_writew_checked_drc(PhysPt address,uint16_t val) {
 		if (tlb_addr) {
 			host_writew(tlb_addr+address,val);
 			return false;
-		} else return get_tlb_writehandler(address)->writew_checked(address,val);
+		}
+#if defined(__EMSCRIPTEN__)
+		if (VGA_QuickWriteW(address,val)) return false;
+#endif
+		return get_tlb_writehandler(address)->writew_checked(address,val);
 	} else return mem_unalignedwritew_checked(address,val);
 }
 
@@ -792,7 +806,11 @@ bool DRC_CALL_CONV mem_writed_checked_drc(PhysPt address,uint32_t val) {
 		if (tlb_addr) {
 			host_writed(tlb_addr+address,val);
 			return false;
-		} else return get_tlb_writehandler(address)->writed_checked(address,val);
+		}
+#if defined(__EMSCRIPTEN__)
+		if (VGA_QuickWriteD(address,val)) return false;
+#endif
+		return get_tlb_writehandler(address)->writed_checked(address,val);
 	} else return mem_unalignedwrited_checked(address,val);
 }
 

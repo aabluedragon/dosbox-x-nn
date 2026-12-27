@@ -302,7 +302,7 @@ Bits CPU_Core_Dynrec_Run(void) {
 		CodePageHandlerDynRec * chandler=nullptr;
 		CacheBlockDynRec * block=nullptr;
 #if defined(__EMSCRIPTEN__)
-		if (!paging.enabled) {
+		{
 			const DrcDispatchEnt &e = drc_dispatch_cache[drc_dispatch_hash(ip_point)];
 			if (e.gen == drc_dispatch_gen && e.ip == ip_point) {
 				emw_disp_hit++;
@@ -376,7 +376,7 @@ Bits CPU_Core_Dynrec_Run(void) {
 		}
 
 #if defined(__EMSCRIPTEN__)
-		if (block && !paging.enabled) {
+		if (block) {
 			DrcDispatchEnt &e = drc_dispatch_cache[drc_dispatch_hash(ip_point)];
 			e.ip = ip_point; e.block = block;
 			e.xstart = (uint32_t)(uintptr_t)block->cache.xstart;
@@ -453,7 +453,8 @@ run_block:
 			// (thus it is not part of the code block), the normal core will
 			// handle this instruction
 #if defined(__EMSCRIPTEN__)
-			{
+			static uint32_t ops = 0;
+			if (!(++ops & 15)) {	// (one of 16: calling JavaScript takes longer than most of these instructions)
 				const PhysPt op_ip = SegPhys(cs)+reg_eip;
 				drc_note_op((int)mem_readb(op_ip), (int)mem_readb(op_ip+1), (int)mem_readb(op_ip+2));
 			}

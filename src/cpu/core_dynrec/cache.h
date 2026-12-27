@@ -22,9 +22,9 @@
 extern "C" void drc_note_bail(int reason);
 extern "C" void drc_note_smc(int page, int addr, int bstart, int hostptr);
 #if defined(__EMSCRIPTEN__)
-/* The dispatcher's ip -> block lookup cache. Bumping drc_dispatch_gen (when
- * paging is toggled or addresses are mapped anew) makes all entries
- * structurally unmatchable; a block that is cleared takes its own out. Generated code consults it too - the RET/JMP
+/* The dispatcher's ip -> block lookup cache. An entry holds for one state of
+ * the address mapping (PAGING_ForgetCode in paging.cpp gives drc_dispatch_gen
+ * a new number); a block that is cleared takes its own out. Generated code consults it too - the RET/JMP
  * dispatch stub tail-calls xstart directly - so the layout is fixed:
  * 16 bytes, ip @0, gen @4, xstart @8 (tagged wasm table index). */
 extern "C" { uint32_t drc_dispatch_gen = 1; }
@@ -116,6 +116,7 @@ public:
 		uint8_t hot;			// ran heat0 times
 		uint8_t big;			// translated as 32-bit code
 		uint8_t parked;
+		uint8_t fpu;			// how often a region that starts here was wrong about the FPU (region_fpu_wasm.h)
 		uint32_t serial;
 		uint8_t * bytes;		// the guest code it was made from, then for each byte whether it was known to change
 		uint8_t * mask;			// and which of it may change (cache.wmapmask), while it is parked
@@ -216,6 +217,13 @@ public:
 				if (start<=block->page.end && end>=block->page.start) {
 #endif
 					if (ip_point<=block->page.end && ip_point>=block->page.start) is_current_block=true;
+					// the rest of a block that started in the page before: is that the one that runs?
+					if (!block->hash.index && block->crossblock && block->crossblock->page.handler) {
+						const CacheBlockDynRec * first=block->crossblock;
+						const uint32_t ip=ip_point+((uint32_t)phys_page<<12);
+						const uint32_t page=(uint32_t)first->page.handler->phys_page<<12;
+						if (ip>=page+first->page.start && ip<=page+first->page.end) is_current_block=true;
+					}
 #if defined(__EMSCRIPTEN__)
 					drc_note_bail(51);	/* diagnostic: SMC invalidation */
 					drc_note_smc((int)phys_page,(int)start,(int)block->page.start,(int)(uintptr_t)(hostmem+start));

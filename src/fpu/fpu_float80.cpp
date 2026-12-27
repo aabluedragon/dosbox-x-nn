@@ -297,15 +297,10 @@ IntegerConversionResult convertToInteger(const FPU_Reg_80& val,
         --exponent;
     }
 
-    if (exponent > static_cast<int>(target_bits) ||
-        (exponent == static_cast<int>(target_bits) &&
-         (significand != extended_integer_bit || !sign))) {
-        return invalid();
-    }
+    // What counts is the rounded value (below): -32768.4 is a 16-bit integer.
+    if (exponent > static_cast<int>(target_bits)) return invalid();
 
-    const auto shift = exponent < static_cast<int>(target_bits)
-                               ? static_cast<unsigned int>(63 - exponent)
-                               : 0U;
+    const auto shift = static_cast<unsigned int>(63 - exponent);
     auto magnitude = shift < 64 ? significand >> shift : 0;
     bool inexact = false;
     bool round_up = false;

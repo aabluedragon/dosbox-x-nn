@@ -14,7 +14,7 @@ int main(){
    CPU_Cycles=10000;CPU_IODelayRemoved=0;IO_USEC_read_delay(0,port);
    int read=838,write=628;
 #ifdef __EMSCRIPTEN__
-   if(!shared&&port==0x3da)read=write=0;
+   if(!shared&&port==0x3da){read=300;write=0;}  /* FAST_VIDEO_STATUS_READ_NS */
 #endif
    assert(CPU_Cycles==10000-read&&CPU_IODelayRemoved==read);
    CPU_Cycles=10000;CPU_IODelayRemoved=0;IO_USEC_write_delay(0,port);

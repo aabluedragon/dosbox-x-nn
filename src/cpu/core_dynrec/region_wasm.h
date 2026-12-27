@@ -49,12 +49,22 @@ static struct {
     uint32_t small;        /* a region of up to this many blocks may be repeated inside others */
     uint32_t hint;         /* ask the browser to compile a region with its optimiser at once */
     uint32_t rare;         /* tell it which branches are hardly ever taken */
-} rgn_tune = { 4000, 16, 64, 3000, 3, 12, 2, 6, 1, 1 };
+    uint32_t fpu;          /* floating point without its helpers (region_fpu_wasm.h) */
+} rgn_tune = { 4000, 16, 64, 3000, 3, 12, 2, 6, 1, 1, 1 };
 EM_JS(int, drc_tune, (const char* name, int value), {
     const t = Module.__drcTune, k = UTF8ToString(name);
     return t && t[k] !== undefined ? t[k] : value;
 });
 #define RGN_NEVER       0x40000000u
+
+/* the floating point unit when a region was made (region_fpu_wasm.h) */
+struct RgnFpuEntry {
+    uint8_t top, valid;           /* the stack's top, and which registers are in use */
+    uint16_t cw;
+    bool inexact;                 /* PE is set, and stays so */
+    bool rc;                      /* always entered with this rounding mode */
+    bool ok;
+};
 
 struct DrcRegion {
     uint32_t dead;                /* first: generated code passes its address */
@@ -64,6 +74,12 @@ struct DrcRegion {
     uint32_t blocks;              /* block copies in it */
     uint32_t grown;
     uint32_t parked;              /* members that are put aside; dead meanwhile */
+    RgnFpuEntry fpu;
+    uint32_t fpu_regs;            /* the registers it has in locals */
+    uint32_t fpu_bad;             /* times it found the unit otherwise, or was left for that */
+    double fpu_since;
+    uint32_t map_gen;             /* with paging: the mapping (drc_dispatch_gen) its pages were last looked at in */
+    std::vector<std::pair<uint32_t,CacheBlockDynRec*>> pages;    /* and which: linear page, a block that has to be on it */
     std::vector<CacheBlockDynRec*> members;
     std::vector<uint32_t*> tables; /* the addresses its switches go to */
     void FreeTables() { for (uint32_t* t : tables) free(t); tables.clear(); }
@@ -114,6 +130,7 @@ static void rgn_init_classes(void) {
     #define C(cls, ...) do { const uint32_t f_[] = { __VA_ARGS__ }; for (uint32_t f : f_) rgn_class[f] = cls; } while (0)
     #define F(fn) (uint32_t)(uintptr_t)(fn)
     C(RC_PURE,
+      F(dynrec_bit_addr_word), F(dynrec_bit_addr_dword),
       F(dynrec_shl_byte_simple), F(dynrec_shl_word_simple), F(dynrec_shl_dword_simple),
       F(dynrec_shr_byte_simple), F(dynrec_shr_word_simple), F(dynrec_shr_dword_simple),
       F(dynrec_sar_byte_simple), F(dynrec_sar_word_simple), F(dynrec_sar_dword_simple),
@@ -324,7 +341,7 @@ static std::vector<int>     rgn_order;       /* nodes in reverse postorder */
 static bool     rgn_segs_dyn;                /* the region loads segment registers */
 static bool     rgn_paging;
 static uint32_t rgn_cs;                      /* the code segment's base */
-static uint32_t rgn_first_page;
+static std::vector<std::pair<uint32_t,CacheBlockDynRec*>> rgn_pages;     /* with paging, for DrcRegion */
 static uint32_t rgn_recs;
 
 /* the decoder's registers with a value known now */
@@ -340,6 +357,9 @@ static INLINE int rgn_seg_of(uint32_t addr) {
     if (!rgn_is(addr, &Segs.phys[0], 6 * sizeof(Segs.phys[0]))) return -1;
     return (int)((addr - (uint32_t)(uintptr_t)&Segs.phys[0]) / sizeof(Segs.phys[0]));
 }
+
+static int rgn_fpu_known_top(void);          /* of the FPU's stack at this point, -1 unknown */
+static bool rgn_fpu_no_call(uint32_t fn);    /* a helper that is not called, and changes no flags */
 
 /* follow what a record does to the decoder's registers; eip is the value of
  * reg_eip (eip_known false once a return address was popped into it) */
@@ -360,6 +380,8 @@ static void rgn_step(const DRCIRRec* r, RgnConst& c, bool eip_known, uint32_t ei
             SET(a, r->b ? eip : (eip & 0xFFFFu));
             if (a == FC_OP1) c.ret_addr = true;
         } else if (r->b && !rgn_segs_dyn && rgn_seg_of(r->x) >= 0) SET(a, (uint32_t)Segs.phys[rgn_seg_of(r->x)]);
+        /* loaded as 32 bits only to take the top out of it; FNSTSW loads 16 */
+        else if (r->b && r->x == (uint32_t)(uintptr_t)&FPUSW && rgn_fpu_known_top() >= 0) SET(a, (uint32_t)rgn_fpu_known_top() << 11);
         else DROP(a);
         break;
     case DRCIR_LOADB: if (a == FC_OP1) c.ret_addr = false; DROP(a); break;
@@ -669,7 +691,7 @@ static bool rgn_order_nodes(void) {
 static int rgn_flag_after_call(uint32_t fn, const RgnConst& c, int in) {
     bool w;
     if (rgn_mem_width(fn, w)) return in;
-    if (rgn_stack_width(fn, w)) return rgn_paging ? -1 : in;
+    if (rgn_stack_width(fn, w)) return in;
     for (const DrcFlagOp& f : drc_flag_ops) if (f.fn == fn) return f.type;
     for (const DrcUnOp& f : drc_un_ops) if (f.fn == fn) return f.type;
     if (fn == (uint32_t)(uintptr_t)dynrec_adc_byte)  return t_ADCb;
@@ -686,9 +708,10 @@ static int rgn_flag_after_call(uint32_t fn, const RgnConst& c, int in) {
     }
     if (fn == (uint32_t)(uintptr_t)dynrec_cld || fn == (uint32_t)(uintptr_t)dynrec_std) return in;
     const auto it = rgn_class.find(fn);
+    if (rgn_fpu_no_call(fn)) return in;
     switch (it == rgn_class.end() ? (uint8_t)RC_ALL : it->second) {
     case RC_PURE: case RC_FLAGR: case RC_MULDIV: return in;
-    case RC_MEM: return rgn_paging ? -1 : in;
+    case RC_MEM: return in;                               /* the page fault handler it can run gives them back */
     case RC_FILL: case RC_MULFILL: return t_UNKNOWN;
     default: return -1;
     }
@@ -741,12 +764,15 @@ static void rgn_flow_flags(void) {
 enum {
     RL_EIP = DRC_LOCAL_SV + SV_COUNT,    /* where the guest is, for the way out */
     RL_RET, RL_X1, RL_X2, RL_LINK, RL_RUN,
+    RL_FSW, RL_FCW, RL_FST,              /* the FPU's status word but for the top, its control word, and what to write back */
     RL_COUNT,
-    RL_I64 = RL_COUNT                    /* one i64 */
+    RL_I64 = RL_COUNT,                   /* one i64 */
+    RL_F0, RL_FM = RL_F0 + 8, RL_FR,     /* the FPU's registers, an operand from memory, a result (f64) */
+    RL_END
 };
 
 /* what a branch can go to */
-enum { LK_TMP, LK_BLOCK, LK_LOOP, LK_EXC, LK_DISP, LK_LINK, LK_RET };
+enum { LK_TMP, LK_BLOCK, LK_LOOP, LK_EXC, LK_DISP, LK_LINK, LK_RET, LK_QUIT };
 static std::vector<uint32_t> rgn_labels;
 static INLINE void rgn_push(uint32_t kind, uint32_t node = 0) { rgn_labels.push_back((kind << 24) | node); }
 static INLINE void rgn_open(uint8_t op, uint32_t kind, uint32_t node = 0) { drc_b(op); drc_b(0x40); rgn_push(kind, node); }
@@ -837,6 +863,8 @@ static void drc_region_flag_call(bool writes) {
 static void rgn_set_eip(void) { if (rgn_eip_known) { drc_iconst(rgn_eip); rgn_lset(RL_EIP); } }
 
 static int rgn_rec(const DRCIRRec* r, const DRCIRRec* end);
+static void rgn_fpu_describe(void);
+static void rgn_fpu_may_fault(void);
 
 /* a way out (rgn_way_out), at the branch to it: inside an open if */
 static void rgn_leave_by(const DRCIRRec* t, const DRCIRRec* end) {
@@ -848,7 +876,7 @@ static void rgn_leave_by(const DRCIRRec* t, const DRCIRRec* end) {
         if (t->op == DRCIR_CALL) {        /* DynRunException(eip offset, cycles) */
             drc_getl(FC_OP1); rgn_lset(RL_X1);
             drc_getl(FC_OP2); rgn_lset(RL_X2);
-            rgn_set_eip();
+            rgn_set_eip(); rgn_fpu_describe();
             rgn_br(0x0C, LK_EXC);
             break;
         }
@@ -856,7 +884,7 @@ static void rgn_leave_by(const DRCIRRec* t, const DRCIRRec* end) {
     }
     if (t < end && t->op == DRCIR_RET) {
         drc_getl(FC_RETOP); rgn_lset(RL_RET);
-        rgn_set_eip();
+        rgn_set_eip(); rgn_fpu_describe();
         rgn_br(0x0C, LK_RET);
     }
     memcpy(drc_cv_known, known, sizeof(known)); memcpy(drc_cv_val, val, sizeof(val));
@@ -936,7 +964,7 @@ static void rgn_seg_base(unsigned seg) {
 template <typename A> static void rgn_page(const A& addr, bool is_const, uint32_t val, unsigned width, bool is_write) {
     const uint32_t tlb = is_write ? (uint32_t)(uintptr_t)&paging.tlb.write[0] : (uint32_t)(uintptr_t)&paging.tlb.read[0];
     if (width > 1) {
-        const uint32_t limit = width == 2 ? 0xFFFu : 0xFFDu;
+        const uint32_t limit = 0x1001u - width;
         if (is_const) { if ((val & 0xFFFu) >= limit) { drc_b(0x0C); drc_uleb(0); } }
         else { addr(); drc_iconst(0xFFF); drc_b(0x71); drc_iconst(limit); drc_b(0x4F); rgn_rare(); drc_b(0x0D); drc_uleb(0); }
     }
@@ -1001,7 +1029,6 @@ static int rgn_mem(const DRCIRRec* r, const DRCIRRec* end, unsigned width, bool 
 static void rgn_call_class(uint32_t fn, unsigned nargs, unsigned hasret, uint8_t cls);
 
 static void rgn_stack(const DRCIRRec* r, unsigned width, bool is_push) {
-    if (rgn_paging) { rgn_call_class(r->x, r->b, r->c, RC_ALL); return; }
     const bool dyn = rgn_segs_dyn;
     if (!dyn) rgn_stack_used = true;
     const uint32_t mask = (uint32_t)cpu.stack.mask;
@@ -1029,6 +1056,19 @@ static void rgn_stack(const DRCIRRec* r, unsigned width, bool is_push) {
     drc_getl(DRC_LOCAL_SCRATCH); addr(); drc_b(0x6A);
     if (is_push) { drc_getl(FC_OP1); rgn_host_store(width); }
     else { rgn_host_load(width); rgn_lset(FC_RETOP); }
+    if (rgn_paging) {
+        /* the page may be missing: the helper does it all, for the guest's page fault handler can run in between */
+        if (is_push) drc_getl(DRC_LOCAL_V1); else moved();
+        drc_sput_end(SV_REG0 + 4);
+        drc_b(0x0C); drc_uleb(1);
+        rgn_end();
+        const unsigned read = rgn_rd_width;
+        rgn_call_class(r->x, r->b, r->c, RC_ALL);
+        rgn_rd_width = std::max(read, rgn_rd_width);
+        rgn_end();
+        if (!is_push) drc_cv_known[FC_RETOP] = false;
+        return;
+    }
     drc_b(0x0C); drc_uleb(1);
     rgn_end();
     addr();
@@ -1059,6 +1099,7 @@ static void rgn_call_class(uint32_t fn, unsigned nargs, unsigned hasret, uint8_t
     /* the read-data word is only ever a helper's argument here */
     if (give & (1u << SV_READDATA)) { drc_sv_used |= 1u << SV_READDATA; drc_iconst(drc_sv_addr(SV_READDATA)); rgn_lget(DRC_LOCAL_SV + SV_READDATA); drc_store32(); give &= ~(1u << SV_READDATA); }
     rgn_spill(give);
+    if (all) rgn_fpu_may_fault();
     for (unsigned i = 0; i < nargs; i++) drc_getl(FC_OP1 + i);
     rgn_call(fn, nargs, hasret);
     if (hasret) drc_setl(FC_RETOP);
@@ -1176,10 +1217,21 @@ static bool rgn_mul(const DRCIRRec* r) {
     return true;
 }
 
+static void rgn_kill(DrcRegion* g);
+static uint32_t rgn_same_pages(DrcRegion* g);
+#include "region_fpu_wasm.h"
+static int rgn_fpu_known_top(void) { return rgn_fpu.on ? rgn_fpu.now.top : -1; }
+static bool rgn_fpu_no_call(uint32_t fn) {
+    if (!rgn_fpu.on) return false;
+    const uint8_t op = rgn_fpu_op(fn);
+    return op != FO_NONE && !rgn_fpu_generic(op);
+}
+
 static int rgn_emit_call(const DRCIRRec* r, const DRCIRRec* end) {
     bool w;
+    if (rgn_fpu_emit(r, end)) return 1;
     if (const unsigned width = rgn_mem_width(r->x, w)) return rgn_mem(r, end, width, w);
-    if (const unsigned width = rgn_stack_width(r->x, w)) { rgn_stack(r, width, w); if (rgn_paging) drc_flag_type = -1; return 1; }
+    if (const unsigned width = rgn_stack_width(r->x, w)) { rgn_stack(r, width, w); return 1; }
     rgn_cur_fn = r->x; rgn_cur_nargs = r->b; rgn_cur_ret = r->c;
     if (drc_emit_zf_inline(r->x, 0) || drc_emit_cf_inline(r->x, 0) || drc_emit_cond_inline(r->x, 0)
      || drc_emit_adcsbb_inline(r->x, 0) || drc_emit_flagop_inline(r->x, 0) || drc_emit_unop_inline(r->x, 0)) {
@@ -1231,6 +1283,7 @@ static int rgn_rec(const DRCIRRec* r, const DRCIRRec* end) {
     case DRCIR_LOADW:
         if (fold()) break;
         if (rgn_is_eip(r->x)) { rgn_lget(RL_EIP); if (!r->b) { drc_iconst(0xFFFF); drc_b(0x71); } }
+        else if (rgn_fpu_status(r)) {}
         else if (rgn_state_at(r->x, r->b ? 4 : 2, sv, shift)) rgn_get_state(sv, shift, r->b ? 4 : 2);
         else { drc_iconst(r->x); if (r->b) drc_load32(); else drc_load16u(); }
         drc_setl(r->a);
@@ -1342,6 +1395,7 @@ static int rgn_rec(const DRCIRRec* r, const DRCIRRec* end) {
     case DRCIR_CALL: return rgn_emit_call(r, end);
     case DRCIR_SIMPLE: drc_emit_simple(r->x); break;
     case DRCIR_BR:                                    /* to a way out; others end their node */
+        if (r->a == 1 && drc_cv_known[r->b] && !drc_cv_val[r->b]) break;
         rgn_cond(r);
         rgn_rare(); rgn_open(0x04, LK_TMP);
         rgn_leave_by((const DRCIRRec*)(uintptr_t)r->x, end);
@@ -1425,8 +1479,10 @@ static void rgn_emit_node(int i) {
     rgn_eip = n.eip; rgn_eip_known = true;
     rgn_rd_width = 4;
     drc_flag_type = n.flag_in < 0 ? -1 : n.flag_in;
+    rgn_fpu_node_begins(i);
     const DRCIRRec* r = n.first;
     while (r < n.last && !rgn_failed) r += rgn_rec(r, end);
+    rgn_fpu_node_ends(i);
     if (rgn_failed) return;
     if (drc_flag_type != rgn_node_flag_out(n)) { rgn_fail(11); return; }
 
@@ -1454,11 +1510,11 @@ static void rgn_emit_node(int i) {
         if (n.succ[0] >= 0) { rgn_flush_consts(); rgn_acts.push_back(RgnAct{ RA_GOTO, i, n.succ[0] }); break; }
         drc_iconst(n.last->x); rgn_lset(RL_LINK);
         drc_iconst((uint32_t)(uintptr_t)b); rgn_lset(RL_RUN);
-        rgn_set_eip();
+        rgn_set_eip(); rgn_fpu_describe();
         rgn_br(0x0C, LK_LINK);
         break;
     case RT_RETDISP:
-        rgn_set_eip();
+        rgn_set_eip(); rgn_fpu_describe();
         if (!n.sw.empty()) { rgn_flush_consts(); rgn_switch(i); break; }
         if (n.succ[0] < 0) { rgn_br(0x0C, LK_DISP); break; }
         rgn_flush_consts();
@@ -1473,7 +1529,7 @@ static void rgn_emit_node(int i) {
         break;
     case RT_RET:
         drc_getl(FC_RETOP); rgn_lset(RL_RET);
-        rgn_set_eip();
+        rgn_set_eip(); rgn_fpu_describe();
         rgn_br(0x0C, LK_RET);
         break;
     }
@@ -1482,7 +1538,9 @@ static void rgn_emit_node(int i) {
 static void rgn_emit_body(void) {
     rgn_labels.clear(); rgn_acts.clear(); rgn_unlikely.clear();
     drc_buf.clear();
-    rgn_open(0x02, LK_RET); rgn_open(0x02, LK_LINK); rgn_open(0x02, LK_DISP); rgn_open(0x02, LK_EXC);
+    rgn_open(0x02, LK_RET); rgn_open(0x02, LK_LINK); rgn_open(0x02, LK_DISP);
+    if (rgn_fpu.on) rgn_open(0x02, LK_QUIT);
+    rgn_open(0x02, LK_EXC);
     rgn_acts.push_back(RgnAct{ RA_TREE, 0, 0 });
     while (!rgn_acts.empty() && !rgn_failed) {
         const RgnAct a = rgn_acts.back(); rgn_acts.pop_back();
@@ -1501,18 +1559,27 @@ static void rgn_emit_body(void) {
     rgn_eip_known = false;
 
     rgn_end();                                        /* a fault or an exception */
-    rgn_spill(RGN_STATE); rgn_store_eip();
+    rgn_spill(RGN_STATE); rgn_store_eip(); rgn_fpu_write_back();
     rgn_lget(RL_X1); rgn_lget(RL_X2);
     RGN_CALL(DynRunException, 2, 1);
     drc_b(0x0F);
 
+    if (rgn_fpu.on) {
+        rgn_end();                                    /* a floating point instruction for its helper */
+        rgn_spill(RGN_STATE); rgn_store_eip(); rgn_fpu_write_back();
+        drc_iconst((uint32_t)(uintptr_t)rgn_now); rgn_lget(RL_X1);
+        RGN_CALL(rgn_fpu_left, 2, 0);
+        drc_emit_ret_dispatch();
+        drc_b(0x0F);
+    }
+
     rgn_end();                                        /* a return to somewhere outside */
-    rgn_spill(RGN_STATE); rgn_store_eip();
+    rgn_spill(RGN_STATE); rgn_store_eip(); rgn_fpu_write_back();
     drc_emit_ret_dispatch();
     drc_b(0x0F);
 
     rgn_end();                                        /* a jump to a block outside */
-    rgn_spill(RGN_STATE); rgn_store_eip();
+    rgn_spill(RGN_STATE); rgn_store_eip(); rgn_fpu_write_back();
     drc_iconst((uint32_t)(uintptr_t)&cache.block.running); rgn_lget(RL_RUN); drc_store32();
     rgn_lget(RL_LINK); drc_load32();
     rgn_load(0x28, 2, (uint32_t)offsetof(CacheBlockDynRec, cache.xstart));
@@ -1523,7 +1590,7 @@ static void rgn_emit_body(void) {
     drc_b(0x13); drc_uleb(DRC_TYPE_BLOCK); drc_b(0x00);
 
     rgn_end();                                        /* back to the core */
-    rgn_spill(RGN_STATE); rgn_store_eip();
+    rgn_spill(RGN_STATE); rgn_store_eip(); rgn_fpu_write_back();
     rgn_lget(RL_RET);
     drc_b(0x0B);
 }
@@ -1546,6 +1613,18 @@ static void rgn_emit_entry(std::vector<uint8_t>& out, uint32_t eip, uint32_t own
     drc_iconst(own & 0x7FFFFFFFu);
     drc_b(0x13); drc_uleb(DRC_TYPE_BLOCK); drc_b(0x00);
     drc_b(0x0B);
+    if (rgn_paging) {
+        drc_iconst((uint32_t)(uintptr_t)&drc_dispatch_gen); drc_load32();
+        drc_iconst((uint32_t)(uintptr_t)&rgn_now->map_gen); drc_load32(); drc_b(0x47);
+        drc_b(0x04); drc_b(0x40);
+        drc_iconst((uint32_t)(uintptr_t)rgn_now); RGN_CALL(rgn_same_pages, 1, 1); drc_b(0x45);
+        drc_b(0x04); drc_b(0x40);
+        drc_iconst(own & 0x7FFFFFFFu);
+        drc_b(0x13); drc_uleb(DRC_TYPE_BLOCK); drc_b(0x00);
+        drc_b(0x0B);
+        drc_b(0x0B);
+    }
+    rgn_fpu_entry(own);
     rgn_reload(RGN_STATE);
     out.swap(drc_buf);
     drc_buf.swap(save);
@@ -1587,7 +1666,8 @@ static void rgn_module(const std::vector<uint8_t>& entry, uint32_t eip) {
     s.clear(); s.push_back(1); s.push_back(1); s.push_back('f'); s.push_back(0x00); rgn_uleb(s, (uint32_t)rgn_imports.size());
     rgn_section(0x07, s);
     std::vector<uint8_t> f;
-    f.push_back(2); rgn_uleb(f, RL_COUNT); f.push_back(0x7F); f.push_back(1); f.push_back(0x7E);
+    f.push_back(rgn_fpu.on ? 3 : 2); rgn_uleb(f, RL_COUNT); f.push_back(0x7F); f.push_back(1); f.push_back(0x7E);
+    if (rgn_fpu.on) { rgn_uleb(f, RL_END - RL_F0); f.push_back(0x7C); }
     f.insert(f.end(), entry.begin(), entry.end());
     f.insert(f.end(), body.begin(), body.end());
     if (rgn_tune.hint) {       /* compile it with the optimiser at once */
@@ -1629,7 +1709,7 @@ static uint32_t drc_region_heat(uint32_t ip) {
     if (!asked) {
         asked = true;
         #define T(n) rgn_tune.n = (uint32_t)drc_tune(#n, (int)rgn_tune.n)
-        T(heat); T(cold_div); T(max_blocks); T(max_recs); T(max_depth); T(max_callee); T(max_grow); T(small); T(hint); T(rare);
+        T(heat); T(cold_div); T(max_blocks); T(max_recs); T(max_depth); T(max_callee); T(max_grow); T(small); T(hint); T(rare); T(fpu);
         #undef T
     }
     return rgn_tune.heat << rgn_kills_of(ip); }
@@ -1642,6 +1722,7 @@ static std::vector<DrcRegion*> rgn_graves;
 /* the seed's address leads into the region, or to the seed's own function */
 static void rgn_attach(DrcRegion* g) {
     CacheBlockDynRec* s = g->seed;
+    g->map_gen = 0;
     s->drc.own = g;
     s->drc.hot = 1; s->drc.heat = RGN_NEVER;
     s->cache.xstart = (uint8_t*)(uintptr_t)(DRC_XSTART_TAG | g->slot);
@@ -1788,14 +1869,39 @@ static void drc_regions_bury(void) {
     rgn_graves.clear();
 }
 
-/* compile the region that starts at a block. NULL if there is nothing to gain */
-static DrcRegion* rgn_make(CacheBlockDynRec* seed, uint32_t eip) {
+/* Is the block's page the one that is mapped at this address? Notes it for the region. */
+static bool rgn_page_is(uint32_t page, const CacheBlockDynRec* b) {
+    const uint32_t linear = page << 12;
+    uint8_t v;
+    if (get_tlb_readhandler(linear) != b->page.handler && mem_readb_checked(linear, &v)) return false;
+    return get_tlb_readhandler(linear) == b->page.handler;
+}
+static bool rgn_on_page(CacheBlockDynRec* b, uint32_t linear) {
+    const uint32_t page = linear >> 12;
+    if (!rgn_page_is(page, b)) return false;
+    if (b->crossblock && !rgn_page_is(page + 1, b->crossblock)) return false;
+    rgn_pages.push_back(std::make_pair(page, b));
+    if (b->crossblock) rgn_pages.push_back(std::make_pair(page + 1, b->crossblock));
+    return true;
+}
+/* The mapping has changed since a region was entered last: are its pages where they were? */
+static uint32_t rgn_same_pages(DrcRegion* g) {
+    for (const auto& p : g->pages) if (!rgn_page_is(p.first, p.second)) return 0;
+    g->map_gen = drc_dispatch_gen;
+    return 1;
+}
+
+/* compile the region that starts at a block, entered with the floating point
+ * unit in this state. NULL if there is nothing to gain */
+static DrcRegion* rgn_make(CacheBlockDynRec* seed, uint32_t eip, const RgnFpuEntry fpu_entry) {
     if (!rgn_block_ok(seed)) return NULL;
+    rgn_fpu.on = false;
     rgn_insts.clear(); rgn_ctxs.clear(); rgn_nodes.clear(); rgn_cands.clear();
     rgn_recs = 0;
     rgn_paging = paging.enabled;
     rgn_cs = (uint32_t)Segs.phys[cs];
-    rgn_first_page = (rgn_cs + eip) >> 12;
+    rgn_pages.clear();
+    if (rgn_paging && !rgn_on_page(seed, rgn_cs + eip)) return NULL;
     rgn_segs_dyn = true;           /* while blocks are gathered no base is taken for constant */
     rgn_ctxs.push_back(RgnCtx{ 0, 0, 0, 0 });
     const uint32_t cold = rgn_runs(seed) / rgn_tune.cold_div;
@@ -1816,8 +1922,8 @@ static DrcRegion* rgn_make(CacheBlockDynRec* seed, uint32_t eip) {
             /* it has a region of its own: go there */
             if (c.b->drc.own && c.b != seed && c.b->drc.own->blocks > rgn_tune.small) continue;
             if (c.ctx && rgn_ctxs[c.ctx].blocks >= rgn_tune.max_callee) continue;
-            /* with paging, another page can be a different one tomorrow */
-            if (rgn_paging && ((rgn_cs + c.eip) >> 12) != rgn_first_page) continue;
+            /* with paging, a link can lead to where the page was once */
+            if (rgn_paging && !rgn_on_page(c.b, rgn_cs + c.eip)) continue;
             const size_t nodes = rgn_nodes.size(), cands = rgn_cands.size();
             to = rgn_add_block(c.b, c.eip, c.ctx);
             if (to < 0) {
@@ -1843,22 +1949,35 @@ static DrcRegion* rgn_make(CacheBlockDynRec* seed, uint32_t eip) {
     for (const RgnInst& in : rgn_insts)
         for (const DRCIRRec* r = rgn_ir(in.b); r < rgn_ir_end(in.b); r++)
             if (r->op == DRCIR_CALL) { const auto it = rgn_class.find(r->x); if (it != rgn_class.end() && it->second == RC_SEG) rgn_segs_dyn = true; }
+    rgn_fpu_prepare(seed, fpu_entry);
     rgn_flow_flags();
 
     DrcRegion* g = new DrcRegion();
+    g->map_gen = drc_dispatch_gen; g->pages.swap(rgn_pages);
+    g->fpu = fpu_entry; g->fpu_regs = 0; g->fpu_bad = 0; g->fpu_since = 0;
     g->dead = 0; g->parked = 0; g->seed = seed; g->eip = eip; g->blocks = (uint32_t)rgn_insts.size(); g->grown = 0;
     rgn_now = g;
     rgn_failed = false;
     drc_rgn = true;
-    /* the first pass only finds out which state the region uses and changes */
-    drc_sv_used = drc_sv_mod = 0; rgn_mod = 0; rgn_live = 0; rgn_seg_used = 0; rgn_stack_used = false;
-    rgn_imports.clear();
-    rgn_emit_body();
-    if (!rgn_failed) {
-        rgn_mod = drc_sv_mod; rgn_live = drc_sv_used | drc_sv_mod;
+    for (;;) {
+        /* the first pass only finds out which state the region uses and changes */
+        drc_sv_used = drc_sv_mod = 0; rgn_mod = 0; rgn_live = 0; rgn_seg_used = 0; rgn_stack_used = false;
+        rgn_fpu_out.resize(rgn_nodes.size());
         rgn_imports.clear();
-        g->FreeTables();
         rgn_emit_body();
+        if (!rgn_failed) {
+            rgn_mod = drc_sv_mod; rgn_live = drc_sv_used | drc_sv_mod;
+            g->fpu_regs = rgn_fpu.used | rgn_fpu.mod;
+            rgn_imports.clear();
+            g->FreeTables();
+            rgn_emit_body();
+        }
+        if (!rgn_failed || !rgn_fpu.on) break;
+        drc_note_region_why(7, rgn_fail_why);             /* then with the helpers */
+        rgn_fpu.on = false; rgn_failed = false;
+        for (RgnNode& n : rgn_nodes) n.flag_in = -2;
+        rgn_flow_flags();
+        g->FreeTables();
     }
     std::vector<uint8_t> entry;
     if (!rgn_failed) rgn_emit_entry(entry, eip, seed->drc.fn);
@@ -1906,15 +2025,16 @@ static void drc_region_promote(CacheBlockDynRec* b) {
     bool in = false;
     if (from) {
         CacheBlockDynRec* seed = from->seed; const uint32_t eip = from->eip, grown = from->grown + 1;
+        const RgnFpuEntry fpu_entry = from->fpu;
         rgn_kill(from);
         seed->drc.hot = 1; seed->drc.heat = RGN_NEVER;
-        if (DrcRegion* g = rgn_make(seed, eip)) {
+        if (DrcRegion* g = rgn_make(seed, eip, fpu_entry)) {
             g->grown = grown;
             in = std::find(g->members.begin(), g->members.end(), b) != g->members.end();
         }
     }
     if (in) { b->drc.hot = 0; b->drc.heat = b->drc.heat0; }     /* still entered from elsewhere? then its own */
-    else if (!b->drc.own) rgn_make(b, reg_eip);
+    else if (!b->drc.own) rgn_make(b, reg_eip, rgn_fpu_look(b));
     const double took = emscripten_get_now() - t0;
     spent += took;
     CPU_IODelayRemoved += (cpu_cycles_count_t)(took * (double)CPU_CycleMax / 1000.0);   /* as for blocks */

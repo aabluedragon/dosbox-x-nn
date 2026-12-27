@@ -2496,6 +2496,23 @@ static struct vg {
 	VGA_Empty_Handler				empty;
 } vgaph;
 
+#if defined(__EMSCRIPTEN__)
+/* The recompiled code's short way to the two video memories nearly every 256-colour
+ * game writes to one byte or word at a time (mode 13h and Mode X), without the two
+ * calls through function tables of the usual one. false: not one of them, nothing
+ * was written. The address must not cross a page. */
+template <typename T> static INLINE bool VGA_QuickWrite(const LinearPt addr,const T val) {
+	const PageHandler * const handler = get_tlb_writehandler(addr);
+	if (vga_memio_delay_ns > 0) return false;
+	if (handler == &vgaph.uvga_fast) { VGA_UnchainedVGA_Fast_Handler::do_write<T>(addr,val); return true; }
+	if (handler == &vgaph.cvga) { VGA_ChainedVGA_Handler::do_write<T>(addr,val); return true; }
+	return false;
+}
+bool VGA_QuickWriteB(LinearPt addr,uint8_t val) { return VGA_QuickWrite<uint8_t>(addr,val); }
+bool VGA_QuickWriteW(LinearPt addr,uint16_t val) { return VGA_QuickWrite<uint16_t>(addr,val); }
+bool VGA_QuickWriteD(LinearPt addr,uint32_t val) { return VGA_QuickWrite<uint32_t>(addr,val); }
+#endif
+
 /* backdoor PC-98 memory I/O interface for GDC drawing code in vga_pc98_gdc_draw.cpp.
  * The GDC drawing code must not access video memory through CPU memory I/O functions
  * to avoid needless address translation and possible emulation stability issues that

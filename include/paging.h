@@ -194,6 +194,9 @@ Bitu PAGING_GetDirBase(void);
 void PAGING_SetDirBase(Bitu cr3);
 void PAGING_InitTLB(void);
 void PAGING_ClearTLB(void);
+#if defined(__EMSCRIPTEN__)
+void PAGING_ForgetCode(void);		// addresses are mapped anew: what the dynamic core found by them no longer holds
+#endif
 
 void PAGING_LinkPage(PageNum lin_page,PageNum phys_page);
 void PAGING_UnlinkPages(PageNum lin_page,PageNum pages);

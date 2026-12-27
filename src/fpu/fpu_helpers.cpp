@@ -350,6 +350,12 @@ void RaiseLoadExceptions(bool denormal, bool signaling_nan)
 
 bool Compare(int op1, int op2, bool ordered)
 {
+#if FPU_EXACT_F64
+    if (IsPlain(op1) && IsPlain(op2)) {
+        SetComparisonFlags(false, fpu.regs[op1].v == fpu.regs[op2].v, fpu.regs[op1].v < fpu.regs[op2].v);
+        return CheckException();
+    }
+#endif
     const auto has_nan = CheckInputs(op1, op2, false);
     if (has_nan && CheckException()) return true;
     if (!has_nan && CheckInputDenormals(op1, op2)) return true;
@@ -643,6 +649,19 @@ bool FPU_NumericExceptionPending()
     if (!(cpu.cr0 & CR0_NUMERICERROR)) return false;
 
     return FPU_UnmaskedExceptionPending();
+}
+
+// MMX registers are the significands of the 80-bit registers: those have to be
+// right when an MMX instruction runs, and hold what FSAVE stores after it.
+void FPU_PrepareMMX()
+{
+#if FPU_EXACT_F64
+    for (auto i = 0; i < 8; ++i) {
+        if (fpu.use80[i]) continue;
+        float80::convertFrom(fpu.regs_80[i], fpu.regs[i]);
+        fpu.use80[i] = true;
+    }
+#endif
 }
 
 #endif // C_FPU

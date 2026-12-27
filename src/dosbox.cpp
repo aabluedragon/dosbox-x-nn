@@ -4997,8 +4997,7 @@ void DOSBOX_SetupConfigSections(void) {
 
     Pint = secprop->Add_int("hard drive data rate limit",Property::Changeable::WhenIdle,-1);
     Pint->Set_help("Slow down (limit) hard disk throughput. This setting controls the limit in bytes/second.\n"
-                   "Set to 0 to disable the limit, or -1 (default) to use a reasonable limit.\n"
-                   "The disk I/O performance as in DOSBox SVN can be achieved by setting this to 0.");
+                   "0 and -1 (default) mean no limit, as in DOSBox SVN. A hard disk of the mid 1990s had about 8333333.");
     Pint->SetBasic(true);
 
     Pint = secprop->Add_int("floppy drive data rate limit", Property::Changeable::WhenIdle, -1);

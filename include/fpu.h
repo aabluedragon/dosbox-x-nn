@@ -44,6 +44,7 @@ uint8_t  SaturateWordSToByteU(int16_t value);
 uint16_t SaturateDwordSToWordU(int32_t value);
 
 void   setFPUTagEmpty();
+void   FPU_PrepareMMX();
 
 // TOP = macro for use in C/C++ for top of FPU stack
 // FPUSW = macro for the entire FPU status word for use in dynamic core

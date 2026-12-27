@@ -353,6 +353,19 @@ static void dyn_mov_byte_direct_ax(uint32_t imm) {
 }
 
 
+#if defined(__EMSCRIPTEN__)
+/* xlat: al = [(e)bx + al] */
+static void dyn_xlat(void) {
+	MOV_REG_BYTE_TO_HOST_REG_LOW(FC_ADDR,DRC_REG_EAX,0);
+	gen_extend_byte(false,FC_ADDR);
+	ADD_REG_VAL_TO_HOST_REG(FC_ADDR,DRC_REG_EBX);
+	if (!decode.big_addr) gen_extend_word(false,FC_ADDR);
+	ADD_SEG_PHYS_TO_HOST_REG(FC_ADDR,(decode.seg_prefix_used ? decode.seg_prefix : DRC_SEG_DS));
+	dyn_read_byte(FC_ADDR,FC_TMP_BA1);
+	MOV_REG_BYTE_FROM_HOST_REG_LOW(FC_TMP_BA1,DRC_REG_EAX,0);
+}
+#endif
+
 static void dyn_movx_ev_gb(bool sign) {
 	dyn_get_modrm();
 	if (decode.modrm.mod<3) {
@@ -1100,9 +1113,9 @@ static void dyn_cwd(void) {
 }
 
 static void dyn_sahf(void) {
+	AcquireFlags(FLAG_OF);	// sahf keeps it, so the instructions before still have to set theirs
 	MOV_REG_WORD16_TO_HOST_REG(FC_OP1,DRC_REG_EAX);
 	gen_call_function_raw(dynrec_sahf);
-	InvalidateFlags();
 }
 
 
@@ -1199,6 +1212,44 @@ static bool dyn_grp8_imm(void) {
 		gen_mov_dword_to_reg_imm(FC_OP2,(uint32_t)((decode.modrm.reg << 8) | imm));
 		gen_call_function_raw(dynrec_grp8_imm);
 		if (wb) MOV_REG_WORD_FROM_HOST_REG(FC_RETOP,decode.modrm.rm,decode.big_op);
+	}
+	return true;
+}
+
+/* BT/BTS/BTR/BTC Ev,Gv (which: 4 to 7, as in GRP8) - Quake's demo ran 150,000
+ * a second in the interpreter. With 16-bit addresses the interpreter does it
+ * when the operand is in memory: the address can wrap. */
+static bool dyn_bit_ev_gv(uint32_t which) {
+	dyn_get_modrm();
+	const bool mem = decode.modrm.mod < 3;
+	if (mem && !decode.big_addr) return false;
+	/* the helper FillFlags()s the pending lazy state */
+	AcquireFlags(FMASK_TEST);
+	const auto index = [which] {
+		MOV_REG_WORD_TO_HOST_REG(FC_OP2,decode.modrm.reg,decode.big_op);
+		gen_and_imm(FC_OP2,decode.big_op ? 31 : 15);
+		gen_add_imm(FC_OP2,which << 8);
+	};
+	if (mem) {
+		dyn_fill_ea(FC_ADDR);
+		gen_mov_regs(FC_OP1,FC_ADDR);
+		MOV_REG_WORD_TO_HOST_REG(FC_OP2,decode.modrm.reg,decode.big_op);
+		if (decode.big_op) gen_call_function_raw(dynrec_bit_addr_dword);
+		else gen_call_function_raw(dynrec_bit_addr_word);
+		gen_mov_regs(FC_ADDR,FC_RETOP);
+		gen_protect_addr_reg();
+		dyn_read_word(FC_ADDR,FC_OP1,decode.big_op);
+		index();
+		gen_call_function_raw(dynrec_grp8_imm);
+		if (which != 4) {
+			gen_restore_addr_reg();
+			dyn_write_word(FC_ADDR,FC_RETOP,decode.big_op);
+		}
+	} else {
+		MOV_REG_WORD_TO_HOST_REG(FC_OP1,decode.modrm.rm,decode.big_op);
+		index();
+		gen_call_function_raw(dynrec_grp8_imm);
+		if (which != 4) MOV_REG_WORD_FROM_HOST_REG(FC_RETOP,decode.modrm.rm,decode.big_op);
 	}
 	return true;
 }
