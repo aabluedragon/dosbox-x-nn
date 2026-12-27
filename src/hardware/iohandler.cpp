@@ -422,16 +422,27 @@ static inline bool IO_port_is_fast_video(const Bitu port) {
 	// InputNet and RollbackNet peers charge the same cycles on every platform.
 	return !streamnet_capture_active && !streamnet_rollback_active && port >= 0x3B0 && port <= 0x3DF;
 }
+
+/* The status register is what games wait on for the display. Read for nothing, such a wait goes round as often as
+ * the CPU can: with a fast core hundreds of thousands of reads in an emulated millisecond, which take the host many
+ * milliseconds, and the machine falls behind real time (Wacky Wheels ran at 85%). A read over VLB or PCI takes about
+ * this long, and a wait notices the retrace just as well. */
+#define FAST_VIDEO_STATUS_READ_NS 300
+static inline bool IO_port_is_video_status(const Bitu port) { return port == 0x3BA || port == 0x3DA; }
 #endif
 
 inline void IO_USEC_read_delay(const unsigned int szidx, const Bitu port) {
+	int delay_ns = io_delay_ns[szidx];
 #if defined(__EMSCRIPTEN__)
-	if (IO_port_is_fast_video(port)) return;
+	if (IO_port_is_fast_video(port)) {
+		if (!IO_port_is_video_status(port)) return;
+		if (delay_ns > FAST_VIDEO_STATUS_READ_NS) delay_ns = FAST_VIDEO_STATUS_READ_NS;
+	}
 #else
 	(void)port;
 #endif
-	if (io_delay_ns[szidx] > 0 && last_callback == 0/*NOT running within a callback function*/) {
-		Bits delaycyc = (Bits)((int64_t)CPU_CycleMax * io_delay_ns[szidx] / 1000000);
+	if (delay_ns > 0 && last_callback == 0/*NOT running within a callback function*/) {
+		Bits delaycyc = (Bits)((int64_t)CPU_CycleMax * delay_ns / 1000000);
 		CPU_Cycles -= delaycyc;
 		CPU_IODelayRemoved += delaycyc;
 	}

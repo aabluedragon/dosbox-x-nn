@@ -22,13 +22,13 @@
 extern "C" void drc_note_bail(int reason);
 extern "C" void drc_note_smc(int page, int addr, int bstart, int hostptr);
 #if defined(__EMSCRIPTEN__)
-/* The dispatcher's ip -> block lookup cache. Bumping drc_dispatch_gen (on
- * every block clear, and when paging is toggled) makes all entries
- * structurally unmatchable. Generated code consults it too - the RET/JMP
+/* The dispatcher's ip -> block lookup cache. Bumping drc_dispatch_gen (when
+ * paging is toggled or addresses are mapped anew) makes all entries
+ * structurally unmatchable; a block that is cleared takes its own out. Generated code consults it too - the RET/JMP
  * dispatch stub tail-calls xstart directly - so the layout is fixed:
  * 16 bytes, ip @0, gen @4, xstart @8 (tagged wasm table index). */
 extern "C" { uint32_t drc_dispatch_gen = 1; }
-#define DRC_DISPATCH_CACHE_SIZE 1024
+#define DRC_DISPATCH_CACHE_SIZE 4096
 static struct DrcDispatchEnt {
 	uint32_t ip;
 	uint32_t gen;
@@ -42,6 +42,9 @@ static INLINE unsigned drc_dispatch_hash(uint32_t ip) {
 #endif
 
 #include <assert.h>
+#if defined(__EMSCRIPTEN__)
+#include <vector>
+#endif
 
 #include "logging.h"
 
@@ -53,6 +56,7 @@ class CacheBlockDynRec;
 static void drc_release_block_code(CacheBlockDynRec* block);
 static uint8_t* drc_compile_range(uint8_t* start, uint8_t* end);
 static BlockReturnDynRec WASM_RunCode(uint8_t* xstart);
+struct DrcRegion;
 #endif
 
 // basic cache block representation
@@ -92,7 +96,49 @@ public:
 		CacheBlockDynRec * from;	// the from-block can transfer control to this block
 	} link[2];	// maximum two links (conditional jumps)
 	CacheBlockDynRec * crossblock;
+#if defined(__EMSCRIPTEN__)
+	// are these bytes operands the block reads when it runs, so that it stays right when they change?
+	bool ReadsAsData(Bitu start,Bitu end) const {
+		if (!cache.wmapmask) return false;
+		for (Bitu i=start;i<=end;i++) {
+			if (i<page.start || i>page.end) continue;
+			if (i<cache.maskstart || i-cache.maskstart>=cache.masklen || !cache.wmapmask[i-cache.maskstart]) return false;
+		}
+		return true;
+	}
+	// second compile stage (region_wasm.h)
+	struct {
+		uint32_t fn;			// the block's own function; cache.xstart can lead to a region
+		uint32_t ir_len;		// bytes of records at cache.start
+		uint32_t heat,heat0;	// counts down as the block runs, and where it began
+		uint32_t ip;			// linear address it was translated at
+		uint8_t fit;			// can be in a region: 0 not looked at, 1 yes, 2 no
+		uint8_t hot;			// ran heat0 times
+		uint8_t big;			// translated as 32-bit code
+		uint8_t parked;
+		uint32_t serial;
+		uint8_t * bytes;		// the guest code it was made from, then for each byte whether it was known to change
+		uint8_t * mask;			// and which of it may change (cache.wmapmask), while it is parked
+		uint32_t * targets;		// where its computed jump went: a count, then the last DRC_TARGETS addresses
+		DrcRegion * own;		// the region this block is the entry of
+		std::vector<DrcRegion*> * regions;	// all it is part of
+	} drc;
+#endif
 };
+
+#if defined(__EMSCRIPTEN__)
+// a block whose code was patched is put aside, compiled, for when the old code comes back (region_wasm.h)
+static bool drc_park_next = false;
+static void drc_park_block(CacheBlockDynRec* block);
+static void drc_drop_parked(CacheBlockDynRec* block);
+// the dispatcher's entries of a block: gone, or leading to its present code
+static void drc_dispatch_forget(const CacheBlockDynRec* block) {
+	for (DrcDispatchEnt &e : drc_dispatch_cache) if (e.block==block) { e.gen=0; e.block=nullptr; }
+}
+static void drc_dispatch_update(const CacheBlockDynRec* block) {
+	for (DrcDispatchEnt &e : drc_dispatch_cache) if (e.block==block) e.xstart=(uint32_t)(uintptr_t)block->cache.xstart;
+}
+#endif
 
 static struct {
 	struct {
@@ -164,11 +210,18 @@ public:
 			while (block) {
 				CacheBlockDynRec * nextblock=block->hash.next;
 				// test if this block is in the range
+#if defined(__EMSCRIPTEN__)
+				if (start<=block->page.end && end>=block->page.start && !block->ReadsAsData(start,end)) {
+#else
 				if (start<=block->page.end && end>=block->page.start) {
+#endif
 					if (ip_point<=block->page.end && ip_point>=block->page.start) is_current_block=true;
 #if defined(__EMSCRIPTEN__)
 					drc_note_bail(51);	/* diagnostic: SMC invalidation */
 					drc_note_smc((int)phys_page,(int)start,(int)block->page.start,(int)(uintptr_t)(hostmem+start));
+#endif
+#if defined(__EMSCRIPTEN__)
+					drc_park_next=block->hash.index && !block->crossblock && block->drc.bytes;
 #endif
 					block->Clear();		// clear the block, decrements the write_map accordingly
 				}
@@ -484,11 +537,14 @@ static CacheBlockDynRec * cache_getblock(void) {
 
 void CacheBlockDynRec::Clear(void) {
 #if defined(__EMSCRIPTEN__)
-	// recycle the wasm table slot held by this block's compiled code
-	drc_release_block_code(this);
-	// invalidate the dispatcher's block-lookup cache: stale entries become
-	// structurally unmatchable the moment any block is cleared
-	drc_dispatch_gen++;
+	if (drc_park_next) {
+		drc_park_next=false;
+		drc_park_block(this);
+	} else {
+		// recycle the wasm table slot held by this block's compiled code
+		drc_release_block_code(this);
+	}
+	drc_dispatch_forget(this);
 #endif
 	// check if this is not a cross page block
 	if (hash.index) for (Bitu ind=0;ind<2;ind++) {
@@ -543,6 +599,9 @@ static CacheBlockDynRec * cache_openblock(void) {
 	CacheBlockDynRec * nextblock=block->cache.next;
 	if (block->page.handler) 
 		block->Clear();
+#if defined(__EMSCRIPTEN__)
+	drc_drop_parked(block);
+#endif
 	// block size must be at least CACHE_MAXSIZE
 	while (size<CACHE_MAXSIZE) {
 		if (!nextblock)
@@ -552,6 +611,9 @@ static CacheBlockDynRec * cache_openblock(void) {
 		CacheBlockDynRec * tempblock=nextblock->cache.next;
 		if (nextblock->page.handler) 
 			nextblock->Clear();
+#if defined(__EMSCRIPTEN__)
+		drc_drop_parked(nextblock);
+#endif
 		// block is free now
 		cache_addunusedblock(nextblock);
 		nextblock=tempblock;

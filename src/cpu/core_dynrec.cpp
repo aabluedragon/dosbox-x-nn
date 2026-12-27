@@ -181,6 +181,9 @@ static struct {
 #endif
 
 #include "core_dynrec/decoder.h"
+#if defined(__EMSCRIPTEN__)
+#include "core_dynrec/region_wasm.h"
+#endif
 
 /* Dynarec on Windows ARM32 works, but only on Windows 10.
  * Windows RT 8.x only runs ARMv7 Thumb-2 code, which we don't have a backend for
@@ -282,6 +285,12 @@ Bits CPU_Core_Dynrec_Run(void) {
         return CPU_Core_Normal_Run();
     }
 
+#if defined(__EMSCRIPTEN__)
+	// a page fault inside a helper runs the machine from within a region
+	static unsigned depth=0;
+	struct Nested { Nested() { depth++; } ~Nested() { depth--; } } nested;
+	if (depth==1) drc_regions_bury();
+#endif
 	for (;;) {
 		dosbox_allow_nonrecursive_page_fault = false;
 		// Determine the linear address of CS:EIP
@@ -340,7 +349,11 @@ Bits CPU_Core_Dynrec_Run(void) {
 				 * 3-second dip to 23fps on level entry */
 				{
 					const double t0 = emscripten_get_now();
-					block=CreateCacheBlock(chandler,ip_point,32);
+					block=drc_revive_block(chandler,ip_point);
+					if (!block) {
+						block=CreateCacheBlock(chandler,ip_point,32);
+						drc_block_made(chandler,block,ip_point);
+					}
 					CPU_IODelayRemoved += (cpu_cycles_count_t)((emscripten_get_now() - t0) * (double)CPU_CycleMax / 1000.0);
 				}
 #else

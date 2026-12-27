@@ -1300,6 +1300,10 @@ bool MEM_A20_Enabled(void) {
     return memory.a20.enabled;
 }
 
+#if defined(__EMSCRIPTEN__)
+extern "C" uint32_t drc_dispatch_gen;
+#endif
+
 void MEM_A20_Enable(bool enabled) {
     if (memory.a20.enabled != enabled)
         LOG(LOG_MISC,LOG_DEBUG)("MEM_A20_Enable(%u)",enabled?1:0);
@@ -1315,6 +1319,9 @@ void MEM_A20_Enable(bool enabled) {
         if (memory.a20.enabled) memory.mem_alias_pagemask_active |= 0x100ul;
         else memory.mem_alias_pagemask_active &= ~0x100ul;
         PAGING_ClearTLB();
+#if defined(__EMSCRIPTEN__)
+        drc_dispatch_gen++; /* the dynamic core finds code by linear address */
+#endif
     }
 }
 

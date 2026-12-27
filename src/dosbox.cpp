@@ -737,7 +737,12 @@ void increaseticks() { //Make it return ticksRemain and set it in the function a
      * and dropping that time made the shared game run behind real time: the computers' time sync then slowed the others
      * to match, and the whole game ran in slow motion (about 75% of real time at 220 ms, Nov 2026). Catch it up instead,
      * up to two seconds (beyond that, as after a resync's transfer, the time sync evens things out). */
+#if defined(__EMSCRIPTEN__)
+    // (a web page gives its worker the processor in larger pieces: with 20 ms a few percent of the time was never made up)
+    const Bitu ticks_window = streamnet_rollback_active ? 2000u : 40u;
+#else
     const Bitu ticks_window = streamnet_rollback_active ? 2000u : 20u;
+#endif
     if (ticksRemain > ticks_window) {
         ticksRemain = ticks_window;
     }

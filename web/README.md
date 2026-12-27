@@ -24,7 +24,7 @@ emsdk rebuilds everything, because LTO objects from another compiler cannot be
 reused. The flags it uses are worth knowing about:
 
 - `--enable-dynrec` builds the WebAssembly recompiling core
-  (`src/cpu/core_dynrec/risc_wasm.h`), roughly twice the interpreter's speed.
+  (`src/cpu/core_dynrec/risc_wasm.h`), see "The recompiling core" below.
 - `-s JSPI` uses native stack switching rather than Asyncify instrumentation.
 - `-s INITIAL_MEMORY` with no `ALLOW_MEMORY_GROWTH`: growth copies the whole
   heap, which shows up as a multi-hundred-millisecond freeze.
@@ -47,7 +47,51 @@ patching. SDL expects a page, so `worker.js` gives the worker a minimal
 Pick a folder to mount as C: (Chromium: File System Access API, read-write
 with "Sync changes back to disk"; other browsers: read-only directory upload).
 The config panel is written into the emulator as `dosbox-x.conf` at launch.
-Keep fixed `cycles=` — `cycles=max` mis-calibrates badly under browser timing.
+`cycles=max` works in the browser (NukemNet uses it): the guess moves in small steps, and up to 40 ms of missed time is
+made up instead of 20 (`increaseticks()` in `src/dosbox.cpp`), since a page's worker gets the processor in larger pieces.
+
+## The recompiling core
+
+Two stages, both of which write WebAssembly modules at run time:
+
+1. **Blocks** (`risc_wasm.h`): every basic block of the guest is a function of its own. Quick to make; the guest's
+   registers live in memory and every jump goes from module to module.
+2. **Regions** (`region_wasm.h`): a block that has run 4,000 times is compiled again together with the blocks it leads
+   to, as one function: jumps between them are real branches, called routines are taken in, and registers, flags and the
+   cycle counter are locals. The entry checks what the region takes for constant. Only its first block's address leads
+   in, every block keeps its own function, and a region goes out of use as soon as one of its blocks changes.
+
+The guest must not be able to tell the stages apart: the same cycle checks, order of memory accesses and state at every
+exit. When adding a helper that generated code calls, give it a class in `rgn_init_classes()` (what it reads and changes);
+a block that calls an unknown helper stays out of regions. Helpers that read the guest's registers only on a rare path
+(FPU exceptions record their operand's address) need them written back there.
+
+- Rarely taken branches carry a hint (`rgn_rare()`, the `metadata.code.branch_hint` section): the browser's optimiser
+  then saves registers around the calls there and not on the way everything else takes. About 10% in Shadow Warrior.
+- Patched code (the Build engine switches instructions a hundred times a second) is put aside with its functions and taken
+  back when its bytes return.
+- With paging on (Windows 95) the core stands aside for the interpreter, as on every platform. Its speed depends on where
+  the linker puts the page tables that every memory access looks up: `paging` is kept on a page boundary (`paging.cpp`),
+  since new tables elsewhere had moved it and cost Windows 95 10 to 15%. Measure a Windows 95 game too after a change.
+- The display's status port (3BAh/3DAh) takes 300 ns to read; other VGA ports take none (`iohandler.cpp`). Without that a
+  wait for retrace makes hundreds of thousands of reads an emulated millisecond, and the machine falls behind.
+
+For comparisons, set on the worker's `Module`: `__drcNoRegions = 1` (blocks only), `__drcTune = {heat: …, rare: 0, …}` (the
+limits in `rgn_tune`); `__drcRegions` has the statistics.
+
+Measured in Chrome 159 on a desktop PC, December 2026, with `cycles=max`, before regions and after:
+
+| Game | Before | After |
+|------|--------|-------|
+| Shadow Warrior 800x600, turning and walking, in NukemNet's web version | 36-47 pictures/s, 260-354 MIPS | 70 (the display's rate), 880-1080 MIPS |
+| Quake shareware, `timedemo demo1` | 37-43 frames/s | 48-55 |
+| Duke Nukem 3D shareware, in play | 289-328 MIPS | 760-930 |
+| Doom shareware, in play | 377 MIPS | 917 |
+| Wacky Wheels, menu | 97% of real time | 100%, frames evenly spaced |
+| Necrodome shareware (Windows 95) | 82-103 MIPS | the same |
+
+Checked with programs of random instructions (integer, FPU, 16 and 32 bits, patched code) whose registers, flags and
+memory were compared between blocks and regions.
 
 ## HLS streaming and command privacy
 

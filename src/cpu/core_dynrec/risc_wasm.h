@@ -27,6 +27,7 @@
  *  (at your option) any later version.
  */
 
+#include "fpu.h"
 #include <emscripten.h>
 #include <type_traits>
 #include <vector>
@@ -511,15 +512,78 @@ static void drc_sleb(int32_t v) {
     }
 }
 static void drc_iconst(uint32_t v) { drc_b(0x41); drc_sleb((int32_t)v); }
-static void drc_getl(uint32_t l) { drc_b(0x20); drc_uleb(l); }
-static void drc_setl(uint32_t l) { drc_b(0x21); drc_uleb(l); }
-static void drc_teel(uint32_t l) { drc_b(0x22); drc_uleb(l); }
+
+/* Second stage (region_wasm.h): several blocks become one function, and the
+ * emulator's state lives in locals. drc_rgn is set while such a function is
+ * emitted; the emitters below are shared by both stages. */
+static bool drc_rgn = false;
+/* the decoder's registers whose value is known while a region is emitted */
+static bool     drc_cv_known[8];
+static uint32_t drc_cv_val[8];
+
+static void drc_getl(uint32_t l) {
+    if (drc_rgn && l < 8 && drc_cv_known[l]) { drc_iconst(drc_cv_val[l]); return; }
+    drc_b(0x20); drc_uleb(l);
+}
+static void drc_setl(uint32_t l) { if (drc_rgn && l < 8) drc_cv_known[l] = false; drc_b(0x21); drc_uleb(l); }
+static void drc_teel(uint32_t l) { if (drc_rgn && l < 8) drc_cv_known[l] = false; drc_b(0x22); drc_uleb(l); }
 static void drc_load32(void)  { drc_b(0x28); drc_uleb(0); drc_uleb(0); }
 static void drc_load16u(void) { drc_b(0x2F); drc_uleb(0); drc_uleb(0); }
 static void drc_load8u(void)  { drc_b(0x2D); drc_uleb(0); drc_uleb(0); }
 static void drc_store32(void)  { drc_b(0x36); drc_uleb(0); drc_uleb(0); }
 static void drc_store16(void)  { drc_b(0x3B); drc_uleb(0); drc_uleb(0); }
 static void drc_store8(void)   { drc_b(0x3A); drc_uleb(0); drc_uleb(0); }
+
+/* The emulator state generated code works on. In a block's own function each is
+ * a word of memory; in a region it is a local, numbered DRC_LOCAL_SV + index. */
+enum {
+    SV_REG0 = 0,            /* eax ecx edx ebx esp ebp esi edi */
+    SV_FLAGS = 8, SV_TYPE, SV_VAR1, SV_VAR2, SV_RES, SV_OLDCF,
+    SV_CYCLES, SV_READDATA,
+    SV_PROT0,               /* the decoder's scratch copies, 8 of them */
+    SV_COUNT = SV_PROT0 + 8
+};
+#define DRC_LOCAL_SV DRC_NUM_LOCALS
+static uint32_t drc_sv_used = 0, drc_sv_mod = 0;    /* by the region being emitted */
+
+static uint32_t drc_sv_addr(unsigned sv) {
+    switch (sv) {
+    case SV_FLAGS:    return (uint32_t)(uintptr_t)DRCD_REG_FLAGS;
+    case SV_TYPE:     return (uint32_t)(uintptr_t)&lflags.type;
+    case SV_VAR1:     return (uint32_t)(uintptr_t)&lf_var1d;
+    case SV_VAR2:     return (uint32_t)(uintptr_t)&lf_var2d;
+    case SV_RES:      return (uint32_t)(uintptr_t)&lf_resd;
+    case SV_OLDCF:    return (uint32_t)(uintptr_t)&lflags.oldcf;
+    case SV_CYCLES:   return (uint32_t)(uintptr_t)&CPU_Cycles;
+    case SV_READDATA: return (uint32_t)(uintptr_t)&core_dynrec.readdata;
+    default:
+        if (sv < 8) return (uint32_t)(uintptr_t)&cpu_regs.regs[sv];
+        return (uint32_t)(uintptr_t)&core_dynrec.protected_regs[sv - SV_PROT0];
+    }
+}
+/* push one */
+static void drc_sget(unsigned sv) {
+    if (drc_rgn) { drc_sv_used |= 1u << sv; drc_b(0x20); drc_uleb(DRC_LOCAL_SV + sv); return; }
+    drc_iconst(drc_sv_addr(sv));
+    if (sv == SV_OLDCF) drc_load8u(); else drc_load32();
+}
+/* write one: begin, push the value, end. The width is the operand's; a region
+ * keeps the whole value, which every reader masks to the width it needs. */
+static void drc_sput_begin(unsigned sv) { if (!drc_rgn) drc_iconst(drc_sv_addr(sv)); }
+static void drc_sput_end(unsigned sv, unsigned width = 4) {
+    if (drc_rgn) { drc_sv_mod |= 1u << sv; drc_b(0x21); drc_uleb(DRC_LOCAL_SV + sv); return; }
+    if (width == 1) drc_store8(); else if (width == 2) drc_store16(); else drc_store32();
+}
+static INLINE unsigned drc_mask_width(uint32_t mask) { return mask == 0xFFu ? 1 : (mask == 0xFFFFu ? 2 : 4); }
+
+/* call the helper an emitter falls back to; the arguments are on the stack. A
+ * region first puts the flags where the helper finds them, and with `writes`
+ * takes them back afterwards. */
+static void drc_region_flag_call(bool writes);
+static void drc_flag_helper(unsigned import_slot, bool writes) {
+    if (drc_rgn) drc_region_flag_call(writes);
+    else { drc_b(0x10); drc_uleb(import_slot); }
+}
 
 /* type indices in the emitted module: 0: ()->i32 (block sig),
  * 1..5: (i32 x 0..4)->i32,  6..10: (i32 x 0..4)->void */
@@ -738,20 +802,15 @@ enum { DRC_F_CF, DRC_F_ZF, DRC_F_SF, DRC_F_OF };
  * are left out. */
 static bool drc_flag_emit(int t, int which, bool emit) {
     if (t < 0 || t >= t_LASTFLAG) return false;
-    const uint32_t a_var1 = (uint32_t)(uintptr_t)&lf_var1d;
-    const uint32_t a_var2 = (uint32_t)(uintptr_t)&lf_var2d;
-    const uint32_t a_res  = (uint32_t)(uintptr_t)&lf_resd;
-    const uint32_t a_flag = (uint32_t)(uintptr_t)DRCD_REG_FLAGS;
-    const uint32_t a_oldcf = (uint32_t)(uintptr_t)&lflags.oldcf;
     const uint32_t m = drc_type_mask(t);
     const uint32_t sign = (m >> 1) + 1;
 
     /* a lazy operand, masked to the operand width: narrow helpers store into
      * the low bytes of the union, the rest is leftover from wider ops */
-    #define DRC_LOADM(a) do { drc_iconst(a); drc_load32(); \
+    #define DRC_LOADM(sv) do { drc_sget(sv); \
         if (m != 0xFFFFFFFFu) { drc_iconst(m); drc_b(0x71); } } while (0)
     /* one bit of the flags word as 0/1 */
-    #define DRC_FLAGBIT(bit) do { drc_iconst(a_flag); drc_load32(); \
+    #define DRC_FLAGBIT(bit) do { drc_sget(SV_FLAGS); \
         drc_iconst(bit); drc_b(0x71); drc_iconst(0); drc_b(0x47); } while (0)
 
     switch (which) {
@@ -759,7 +818,7 @@ static bool drc_flag_emit(int t, int which, bool emit) {
         if (t == t_UNKNOWN) { if (emit) DRC_FLAGBIT(0x40u); return true; }
         if (t == t_MUL || t == t_DIV) { if (emit) drc_iconst(0); return true; }
         if (!drc_zf_mask[t]) return false;
-        if (emit) { DRC_LOADM(a_res); drc_b(0x45); }
+        if (emit) { DRC_LOADM(SV_RES); drc_b(0x45); }
         return true;
     case DRC_F_SF:
         /* same case list as the zero flag; the sign bit is always within the
@@ -767,33 +826,33 @@ static bool drc_flag_emit(int t, int which, bool emit) {
         if (t == t_UNKNOWN) { if (emit) DRC_FLAGBIT(0x80u); return true; }
         if (t == t_MUL || t == t_DIV) { if (emit) drc_iconst(0); return true; }
         if (!drc_zf_mask[t]) return false;
-        if (emit) { drc_iconst(a_res); drc_load32(); drc_iconst(sign); drc_b(0x71);
+        if (emit) { drc_sget(SV_RES); drc_iconst(sign); drc_b(0x71);
                     drc_iconst(0); drc_b(0x47); }
         return true;
     case DRC_F_CF:
         switch (t) {
         case t_ADDb: case t_ADDw: case t_ADDd:
-            if (emit) { DRC_LOADM(a_res); DRC_LOADM(a_var1); drc_b(0x49); }
+            if (emit) { DRC_LOADM(SV_RES); DRC_LOADM(SV_VAR1); drc_b(0x49); }
             return true;
         case t_SUBb: case t_SUBw: case t_SUBd:
         case t_CMPb: case t_CMPw: case t_CMPd:
-            if (emit) { DRC_LOADM(a_var1); DRC_LOADM(a_var2); drc_b(0x49); }
+            if (emit) { DRC_LOADM(SV_VAR1); DRC_LOADM(SV_VAR2); drc_b(0x49); }
             return true;
         case t_ADCb: case t_ADCw: case t_ADCd:
             /* (res < var1) || (oldcf && res == var1) */
             if (emit) {
-                DRC_LOADM(a_res); DRC_LOADM(a_var1); drc_b(0x49);
-                drc_iconst(a_oldcf); drc_load8u();
-                DRC_LOADM(a_res); DRC_LOADM(a_var1); drc_b(0x46);
+                DRC_LOADM(SV_RES); DRC_LOADM(SV_VAR1); drc_b(0x49);
+                drc_sget(SV_OLDCF);
+                DRC_LOADM(SV_RES); DRC_LOADM(SV_VAR1); drc_b(0x46);
                 drc_b(0x71); drc_b(0x72);
             }
             return true;
         case t_SBBb: case t_SBBw: case t_SBBd:
             /* (var1 < res) || (oldcf && var2 == mask) */
             if (emit) {
-                DRC_LOADM(a_var1); DRC_LOADM(a_res); drc_b(0x49);
-                drc_iconst(a_oldcf); drc_load8u();
-                DRC_LOADM(a_var2); drc_iconst(m); drc_b(0x46);
+                DRC_LOADM(SV_VAR1); DRC_LOADM(SV_RES); drc_b(0x49);
+                drc_sget(SV_OLDCF);
+                DRC_LOADM(SV_VAR2); drc_iconst(m); drc_b(0x46);
                 drc_b(0x71); drc_b(0x72);
             }
             return true;
@@ -805,7 +864,7 @@ static bool drc_flag_emit(int t, int which, bool emit) {
             if (emit) drc_iconst(0);
             return true;
         case t_NEGb: case t_NEGw: case t_NEGd:
-            if (emit) { DRC_LOADM(a_var1); drc_iconst(0); drc_b(0x47); }
+            if (emit) { DRC_LOADM(SV_VAR1); drc_iconst(0); drc_b(0x47); }
             return true;
         case t_INCb: case t_INCw: case t_INCd:
         case t_DECb: case t_DECw: case t_DECd:
@@ -821,11 +880,11 @@ static bool drc_flag_emit(int t, int which, bool emit) {
         case t_ADCb: case t_ADCw: case t_ADCd:
             /* ((v1 ^ v2 ^ sign) & (res ^ v2)) & sign */
             if (emit) {
-                drc_iconst(a_var1); drc_load32();
-                drc_iconst(a_var2); drc_load32(); drc_b(0x73);
+                drc_sget(SV_VAR1);
+                drc_sget(SV_VAR2); drc_b(0x73);
                 drc_iconst(sign); drc_b(0x73);
-                drc_iconst(a_res); drc_load32();
-                drc_iconst(a_var2); drc_load32(); drc_b(0x73);
+                drc_sget(SV_RES);
+                drc_sget(SV_VAR2); drc_b(0x73);
                 drc_b(0x71); drc_iconst(sign); drc_b(0x71);
                 drc_iconst(0); drc_b(0x47);
             }
@@ -835,10 +894,10 @@ static bool drc_flag_emit(int t, int which, bool emit) {
         case t_SBBb: case t_SBBw: case t_SBBd:
             /* ((v1 ^ v2) & (v1 ^ res)) & sign */
             if (emit) {
-                drc_iconst(a_var1); drc_load32();
-                drc_iconst(a_var2); drc_load32(); drc_b(0x73);
-                drc_iconst(a_var1); drc_load32();
-                drc_iconst(a_res); drc_load32(); drc_b(0x73);
+                drc_sget(SV_VAR1);
+                drc_sget(SV_VAR2); drc_b(0x73);
+                drc_sget(SV_VAR1);
+                drc_sget(SV_RES); drc_b(0x73);
                 drc_b(0x71); drc_iconst(sign); drc_b(0x71);
                 drc_iconst(0); drc_b(0x47);
             }
@@ -851,19 +910,19 @@ static bool drc_flag_emit(int t, int which, bool emit) {
             if (emit) drc_iconst(0);
             return true;
         case t_INCb: case t_INCw: case t_INCd:
-            if (emit) { DRC_LOADM(a_res); drc_iconst(sign); drc_b(0x46); }
+            if (emit) { DRC_LOADM(SV_RES); drc_iconst(sign); drc_b(0x46); }
             return true;
         case t_DECb: case t_DECw: case t_DECd:
-            if (emit) { DRC_LOADM(a_res); drc_iconst(sign - 1); drc_b(0x46); }
+            if (emit) { DRC_LOADM(SV_RES); drc_iconst(sign - 1); drc_b(0x46); }
             return true;
         case t_NEGb: case t_NEGw: case t_NEGd:
-            if (emit) { DRC_LOADM(a_var1); drc_iconst(sign); drc_b(0x46); }
+            if (emit) { DRC_LOADM(SV_VAR1); drc_iconst(sign); drc_b(0x46); }
             return true;
         case t_SHLb: case t_SHLw: case t_SHLd:
             /* (res ^ v1) & sign */
             if (emit) {
-                drc_iconst(a_res); drc_load32();
-                drc_iconst(a_var1); drc_load32(); drc_b(0x73);
+                drc_sget(SV_RES);
+                drc_sget(SV_VAR1); drc_b(0x73);
                 drc_iconst(sign); drc_b(0x71);
                 drc_iconst(0); drc_b(0x47);
             }
@@ -965,47 +1024,42 @@ static bool drc_emit_unop_inline(uint32_t target, unsigned import_slot) {
          * (and sets the type itself, so tracking survives) */
         drc_note_path(4);
         drc_getl(FC_OP1);
-        drc_b(0x10); drc_uleb(import_slot);
+        drc_flag_helper(import_slot, true);
         drc_setl(FC_RETOP);
         drc_flag_type = f->type;
         return true;
     }
 
     drc_used_extra_locals = true;
-    const uint32_t a_var1 = (uint32_t)(uintptr_t)&lf_var1d;
-    const uint32_t a_res  = (uint32_t)(uintptr_t)&lf_resd;
-    const uint32_t a_type = (uint32_t)(uintptr_t)&lflags.type;
-    const uint32_t a_flag = (uint32_t)(uintptr_t)DRCD_REG_FLAGS;
-    const uint32_t a_var2 = (uint32_t)(uintptr_t)&lf_var2d;
     const uint32_t a_mask = (uint32_t)(uintptr_t)&drc_subcmp_mask[0];
     const bool narrow = (f->mask != 0xFFFFFFFFu);
 
     if (!dynamic) drc_note_path(5); else drc_note_path(6);
     if (!dynamic && f->kind != 2 && !drc_cf_is_noop[drc_flag_type]) {
         /* reg_flags = (reg_flags & ~1) | CF, with CF known statically */
-        drc_iconst(a_flag);
-        drc_iconst(a_flag); drc_load32(); drc_iconst(0xFFFFFFFEu); drc_b(0x71);
+        drc_sput_begin(SV_FLAGS);
+        drc_sget(SV_FLAGS); drc_iconst(0xFFFFFFFEu); drc_b(0x71);
         drc_push_flag(drc_flag_type, DRC_F_CF);
         drc_b(0x72);
-        drc_store32();
+        drc_sput_end(SV_FLAGS);
     }
 
     if (dynamic && f->kind != 2) {
         const uint32_t a_noop = (uint32_t)(uintptr_t)&drc_cf_is_noop[0];
         /* mask != 0 -> carry is computable here; noop -> carry needs no work */
-        drc_iconst(a_type); drc_load32(); drc_setl(DRC_LOCAL_V2);
+        drc_sget(SV_TYPE); drc_setl(DRC_LOCAL_V2);
         drc_getl(DRC_LOCAL_V2); drc_iconst(2); drc_b(0x74);
         drc_iconst(a_mask); drc_b(0x6A); drc_load32();
         drc_teel(DRC_LOCAL_SCRATCH);
         drc_b(0x04); drc_b(0x40);                  /* if (compare/subtract) */
         /* reg_flags = (reg_flags & ~1) | (var1 < var2) */
-        drc_iconst(a_flag);
-        drc_iconst(a_flag); drc_load32(); drc_iconst(0xFFFFFFFEu); drc_b(0x71);
-        drc_iconst(a_var1); drc_load32(); drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x71);
-        drc_iconst(a_var2); drc_load32(); drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x71);
+        drc_sput_begin(SV_FLAGS);
+        drc_sget(SV_FLAGS); drc_iconst(0xFFFFFFFEu); drc_b(0x71);
+        drc_sget(SV_VAR1); drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x71);
+        drc_sget(SV_VAR2); drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x71);
         drc_b(0x49);
         drc_b(0x72);
-        drc_store32();
+        drc_sput_end(SV_FLAGS);
         drc_b(0x0B);                               /* end if */
         /* inline when carry was computed, or when it needed nothing */
         drc_getl(DRC_LOCAL_SCRATCH); drc_iconst(0); drc_b(0x47);   /* mask != 0 */
@@ -1021,17 +1075,17 @@ static bool drc_emit_unop_inline(uint32_t target, unsigned import_slot) {
     if (narrow) { drc_iconst(f->mask); drc_b(0x71); }
     drc_setl(DRC_LOCAL_RES);
 
-    drc_iconst(a_var1); drc_getl(DRC_LOCAL_V1);
-    if (f->mask == 0xFFu) drc_store8(); else if (f->mask == 0xFFFFu) drc_store16(); else drc_store32();
-    drc_iconst(a_res); drc_getl(DRC_LOCAL_RES);
-    if (f->mask == 0xFFu) drc_store8(); else if (f->mask == 0xFFFFu) drc_store16(); else drc_store32();
-    drc_iconst(a_type); drc_iconst((uint32_t)f->type); drc_store32();
+    drc_sput_begin(SV_VAR1); drc_getl(DRC_LOCAL_V1);
+    drc_sput_end(SV_VAR1, drc_mask_width(f->mask));
+    drc_sput_begin(SV_RES); drc_getl(DRC_LOCAL_RES);
+    drc_sput_end(SV_RES, drc_mask_width(f->mask));
+    drc_sput_begin(SV_TYPE); drc_iconst((uint32_t)f->type); drc_sput_end(SV_TYPE);
     drc_getl(DRC_LOCAL_RES); drc_setl(FC_RETOP);
 
     if (dynamic && f->kind != 2) {
         drc_b(0x05);                               /* else: let the helper do it */
         drc_getl(FC_OP1);
-        drc_b(0x10); drc_uleb(import_slot);
+        drc_flag_helper(import_slot, true);
         drc_setl(FC_RETOP);
         drc_b(0x0B);
     }
@@ -1079,10 +1133,6 @@ static bool drc_emit_flagop_inline(uint32_t target, unsigned import_slot) {
     (void)import_slot;   /* fully inlined, the helper is never needed */
 
     drc_used_extra_locals = true;
-    const uint32_t a_var1 = (uint32_t)(uintptr_t)&lf_var1d;
-    const uint32_t a_var2 = (uint32_t)(uintptr_t)&lf_var2d;
-    const uint32_t a_res  = (uint32_t)(uintptr_t)&lf_resd;
-    const uint32_t a_type = (uint32_t)(uintptr_t)&lflags.type;
     const bool narrow = (f->mask != 0xFFFFFFFFu);
 
     /* v1 = op1 & mask, v2 = op2 & mask */
@@ -1093,13 +1143,13 @@ static bool drc_emit_flagop_inline(uint32_t target, unsigned import_slot) {
     if (narrow) { drc_iconst(f->mask); drc_b(0x71); }
     drc_setl(DRC_LOCAL_RES);
 
-    drc_iconst(a_var1); drc_getl(DRC_LOCAL_V1);
-    if (f->mask == 0xFFu) drc_store8(); else if (f->mask == 0xFFFFu) drc_store16(); else drc_store32();
-    drc_iconst(a_var2); drc_getl(DRC_LOCAL_V2);
-    if (f->mask == 0xFFu) drc_store8(); else if (f->mask == 0xFFFFu) drc_store16(); else drc_store32();
-    drc_iconst(a_res);  drc_getl(DRC_LOCAL_RES);
-    if (f->mask == 0xFFu) drc_store8(); else if (f->mask == 0xFFFFu) drc_store16(); else drc_store32();
-    drc_iconst(a_type); drc_iconst((uint32_t)f->type); drc_store32();
+    drc_sput_begin(SV_VAR1); drc_getl(DRC_LOCAL_V1);
+    drc_sput_end(SV_VAR1, drc_mask_width(f->mask));
+    drc_sput_begin(SV_VAR2); drc_getl(DRC_LOCAL_V2);
+    drc_sput_end(SV_VAR2, drc_mask_width(f->mask));
+    drc_sput_begin(SV_RES); drc_getl(DRC_LOCAL_RES);
+    drc_sput_end(SV_RES, drc_mask_width(f->mask));
+    drc_sput_begin(SV_TYPE); drc_iconst((uint32_t)f->type); drc_sput_end(SV_TYPE);
 
     if (f->hasret) { drc_getl(DRC_LOCAL_RES); drc_setl(FC_RETOP); }
     drc_flag_type = f->type;
@@ -1135,19 +1185,14 @@ static bool drc_emit_adcsbb_inline(uint32_t target, unsigned import_slot) {
      * so tracking continues through adc chains. */
     if (full_type >= 0) {
         drc_used_extra_locals = true;
-        const uint32_t a_oldcf = (uint32_t)(uintptr_t)&lflags.oldcf;
-        const uint32_t a_type  = (uint32_t)(uintptr_t)&lflags.type;
-        const uint32_t a_var1  = (uint32_t)(uintptr_t)&lf_var1d;
-        const uint32_t a_var2  = (uint32_t)(uintptr_t)&lf_var2d;
-        const uint32_t a_res   = (uint32_t)(uintptr_t)&lf_resd;
         if (drc_flag_type >= 0 && drc_flag_supported(drc_flag_type, DRC_F_CF)) {
             drc_note_path(16);
             drc_push_flag(drc_flag_type, DRC_F_CF); drc_setl(DRC_LOCAL_SCRATCH);
-            drc_iconst(a_oldcf); drc_getl(DRC_LOCAL_SCRATCH); drc_store8();
-            drc_iconst(a_var1); drc_getl(FC_OP1);
-            if (opmask == 0xFFu) drc_store8(); else if (opmask == 0xFFFFu) drc_store16(); else drc_store32();
-            drc_iconst(a_var2); drc_getl(FC_OP2);
-            if (opmask == 0xFFu) drc_store8(); else if (opmask == 0xFFFFu) drc_store16(); else drc_store32();
+            drc_sput_begin(SV_OLDCF); drc_getl(DRC_LOCAL_SCRATCH); drc_sput_end(SV_OLDCF, 1);
+            drc_sput_begin(SV_VAR1); drc_getl(FC_OP1);
+            drc_sput_end(SV_VAR1, drc_mask_width(opmask));
+            drc_sput_begin(SV_VAR2); drc_getl(FC_OP2);
+            drc_sput_end(SV_VAR2, drc_mask_width(opmask));
             if (is_sbb) {   /* op1 - (op2 + carry) */
                 drc_getl(FC_OP1);
                 drc_getl(FC_OP2); drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x6A);
@@ -1158,13 +1203,13 @@ static bool drc_emit_adcsbb_inline(uint32_t target, unsigned import_slot) {
             }
             if (opmask != 0xFFFFFFFFu) { drc_iconst(opmask); drc_b(0x71); }
             drc_setl(FC_RETOP);
-            drc_iconst(a_res); drc_getl(FC_RETOP);
-            if (opmask == 0xFFu) drc_store8(); else if (opmask == 0xFFFFu) drc_store16(); else drc_store32();
-            drc_iconst(a_type); drc_iconst((uint32_t)full_type); drc_store32();
+            drc_sput_begin(SV_RES); drc_getl(FC_RETOP);
+            drc_sput_end(SV_RES, drc_mask_width(opmask));
+            drc_sput_begin(SV_TYPE); drc_iconst((uint32_t)full_type); drc_sput_end(SV_TYPE);
         } else {
             drc_note_path(17);
             drc_getl(FC_OP1); drc_getl(FC_OP2);
-            drc_b(0x10); drc_uleb(import_slot);
+            drc_flag_helper(import_slot, true);
             drc_setl(FC_RETOP);
         }
         drc_flag_type = full_type;
@@ -1188,7 +1233,7 @@ static bool drc_emit_adcsbb_inline(uint32_t target, unsigned import_slot) {
         } else {
             drc_note_path(2);
             drc_getl(FC_OP1); drc_getl(FC_OP2);
-            drc_b(0x10); drc_uleb(import_slot);
+            drc_flag_helper(import_slot, false);
         }
         drc_setl(FC_RETOP);
         return true;
@@ -1196,12 +1241,9 @@ static bool drc_emit_adcsbb_inline(uint32_t target, unsigned import_slot) {
     drc_note_path(3);
 
     drc_used_extra_locals = true;
-    const uint32_t a_type = (uint32_t)(uintptr_t)&lflags.type;
-    const uint32_t a_var1 = (uint32_t)(uintptr_t)&lf_var1d;
-    const uint32_t a_var2 = (uint32_t)(uintptr_t)&lf_var2d;
     const uint32_t a_mask = (uint32_t)(uintptr_t)&drc_subcmp_mask[0];
 
-    drc_iconst(a_type); drc_load32();
+    drc_sget(SV_TYPE);
     drc_iconst(2); drc_b(0x74);
     drc_iconst(a_mask); drc_b(0x6A);
     drc_load32();
@@ -1209,8 +1251,8 @@ static bool drc_emit_adcsbb_inline(uint32_t target, unsigned import_slot) {
     drc_b(0x04); drc_b(0x40);                       /* if (flag type is a compare/subtract) */
 
     /* carry = (var1 & m) < (var2 & m) */
-    drc_iconst(a_var1); drc_load32(); drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x71);
-    drc_iconst(a_var2); drc_load32(); drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x71);
+    drc_sget(SV_VAR1); drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x71);
+    drc_sget(SV_VAR2); drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x71);
     drc_b(0x49);
     drc_setl(DRC_LOCAL_V1);                          /* V1 holds the carry */
 
@@ -1227,7 +1269,7 @@ static bool drc_emit_adcsbb_inline(uint32_t target, unsigned import_slot) {
 
     drc_b(0x05);                                     /* else: call the helper */
     drc_getl(FC_OP1); drc_getl(FC_OP2);
-    drc_b(0x10); drc_uleb(import_slot);
+    drc_flag_helper(import_slot, false);
     drc_setl(FC_RETOP);
     drc_b(0x0B);
     return true;
@@ -1244,6 +1286,37 @@ static bool drc_emit_adcsbb_inline(uint32_t target, unsigned import_slot) {
 enum DrcCond { DRC_C_SF, DRC_C_NSF, DRC_C_CF_OR_ZF, DRC_C_NCF_AND_NZF,
                DRC_C_SF_EQ_OF, DRC_C_SF_NEQ_OF, DRC_C_ZF_OR_SF_NEQ_OF,
                DRC_C_NZF_AND_SF_EQ_OF, DRC_C_NONE };
+
+/* The checks around every FPU instruction (decoder.h): the device is there, no numeric exception, no interrupt waiting.
+ * Each is a call, and nearly always says no, which a load or two tell. Leaves on the stack whether to go on: 1, it is
+ * the answer itself; 2, the helper has to be asked when it is not zero (else the answer is no). 0: not such a check. */
+static bool DynFpuInterruptPending();
+static int drc_push_fpu_check(uint32_t target) {
+    if (target == (uint32_t)(uintptr_t)DynFpuInterruptPending) {
+        static_assert(sizeof(PIC_IRQCheck) == 4, "loaded as 32 bits");
+        drc_iconst((uint32_t)(uintptr_t)&PIC_IRQCheck); drc_load32();
+        drc_iconst(0); drc_b(0x47);
+        return 1;
+    }
+#if C_FPU
+    if (target == (uint32_t)(uintptr_t)FPU_CoprocessorException) {
+        static_assert(sizeof(cpu.cr0) == 4, "loaded as 32 bits");
+        drc_iconst((uint32_t)(uintptr_t)&cpu.cr0); drc_load32();
+        drc_iconst(CR0_FPUEMULATION | CR0_TASKSWITCH); drc_b(0x71);
+        return 2;
+    }
+    if (target == (uint32_t)(uintptr_t)FPU_NumericExceptionWithContext || target == (uint32_t)(uintptr_t)FPU_NumericException) {
+        /* FPU_UnmaskedExceptionPending */
+        static_assert(sizeof(fpu.sw.reg) == 2 && sizeof(fpu.cw.reg) == 2, "loaded as 16 bits");
+        drc_iconst((uint32_t)(uintptr_t)&fpu.sw.reg); drc_load16u();
+        drc_iconst((uint32_t)(uintptr_t)&fpu.cw.reg); drc_load16u();
+        drc_iconst(0xFFFFFFFFu); drc_b(0x73); drc_b(0x71);
+        drc_iconst(FPUStatusWord::exceptionMask); drc_b(0x71);
+        return 2;
+    }
+#endif
+    return 0;
+}
 
 static bool drc_emit_cond_inline(uint32_t target, unsigned import_slot) {
     DrcCond cond;
@@ -1296,7 +1369,7 @@ static bool drc_emit_cond_inline(uint32_t target, unsigned import_slot) {
             }
         } else {
             drc_note_path(14);
-            drc_b(0x10); drc_uleb(import_slot);
+            drc_flag_helper(import_slot, false);
         }
         drc_setl(FC_RETOP);
         return true;
@@ -1304,14 +1377,10 @@ static bool drc_emit_cond_inline(uint32_t target, unsigned import_slot) {
     drc_note_path(15);
 
     drc_used_extra_locals = true;
-    const uint32_t a_type = (uint32_t)(uintptr_t)&lflags.type;
-    const uint32_t a_var1 = (uint32_t)(uintptr_t)&lf_var1d;
-    const uint32_t a_var2 = (uint32_t)(uintptr_t)&lf_var2d;
-    const uint32_t a_res  = (uint32_t)(uintptr_t)&lf_resd;
     const uint32_t a_mask = (uint32_t)(uintptr_t)&drc_subcmp_mask[0];
 
     /* mask = drc_subcmp_mask[lflags.type] */
-    drc_iconst(a_type); drc_load32();
+    drc_sget(SV_TYPE);
     drc_iconst(2); drc_b(0x74);
     drc_iconst(a_mask); drc_b(0x6A);
     drc_load32();
@@ -1322,9 +1391,9 @@ static bool drc_emit_cond_inline(uint32_t target, unsigned import_slot) {
     drc_getl(DRC_LOCAL_SCRATCH); drc_iconst(1); drc_b(0x76);
     drc_iconst(1); drc_b(0x6A); drc_setl(DRC_LOCAL_SIGN);
     /* operands, masked to width */
-    drc_iconst(a_var1); drc_load32(); drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x71); drc_setl(DRC_LOCAL_V1);
-    drc_iconst(a_var2); drc_load32(); drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x71); drc_setl(DRC_LOCAL_V2);
-    drc_iconst(a_res);  drc_load32(); drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x71); drc_setl(DRC_LOCAL_RES);
+    drc_sget(SV_VAR1); drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x71); drc_setl(DRC_LOCAL_V1);
+    drc_sget(SV_VAR2); drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x71); drc_setl(DRC_LOCAL_V2);
+    drc_sget(SV_RES); drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x71); drc_setl(DRC_LOCAL_RES);
 
     /* the pieces each condition may need */
     #define DRC_PUSH_ZF() do { drc_getl(DRC_LOCAL_RES); drc_b(0x45); } while (0)          /* res == 0 */
@@ -1355,7 +1424,7 @@ static bool drc_emit_cond_inline(uint32_t target, unsigned import_slot) {
     #undef DRC_PUSH_OF
     drc_setl(FC_RETOP);
     drc_b(0x05);                                    /* else: call the helper */
-    drc_b(0x10); drc_uleb(import_slot);
+    drc_flag_helper(import_slot, false);
     drc_setl(FC_RETOP);
     drc_b(0x0B);
     return true;
@@ -1378,35 +1447,31 @@ static bool drc_emit_cf_inline(uint32_t target, unsigned import_slot) {
             if (negate) drc_b(0x45);
         } else {
             drc_note_path(8);
-            drc_b(0x10); drc_uleb(import_slot);
+            drc_flag_helper(import_slot, false);
         }
         drc_setl(FC_RETOP);
         return true;
     }
     drc_note_path(9);
-
-    const uint32_t a_type = (uint32_t)(uintptr_t)&lflags.type;
-    const uint32_t a_var1 = (uint32_t)(uintptr_t)&lf_var1d;
-    const uint32_t a_var2 = (uint32_t)(uintptr_t)&lf_var2d;
     struct { int type; uint32_t mask; } const cases[] = {
         { t_CMPd, 0xFFFFFFFFu }, { t_SUBd, 0xFFFFFFFFu },
         { t_CMPw, 0x0000FFFFu }, { t_SUBw, 0x0000FFFFu },
         { t_CMPb, 0x000000FFu }, { t_SUBb, 0x000000FFu },
     };
-    drc_iconst(a_type); drc_load32(); drc_setl(DRC_LOCAL_SCRATCH);
+    drc_sget(SV_TYPE); drc_setl(DRC_LOCAL_SCRATCH);
     for (unsigned i = 0; i < 6; i++) {
         drc_getl(DRC_LOCAL_SCRATCH);
         drc_iconst((uint32_t)cases[i].type); drc_b(0x46);
         drc_b(0x04); drc_b(0x7F);
-        drc_iconst(a_var1); drc_load32();
+        drc_sget(SV_VAR1);
         if (cases[i].mask != 0xFFFFFFFFu) { drc_iconst(cases[i].mask); drc_b(0x71); }
-        drc_iconst(a_var2); drc_load32();
+        drc_sget(SV_VAR2);
         if (cases[i].mask != 0xFFFFFFFFu) { drc_iconst(cases[i].mask); drc_b(0x71); }
         drc_b(0x49);
         if (negate) drc_b(0x45);
         drc_b(0x05);
     }
-    drc_b(0x10); drc_uleb(import_slot);
+    drc_flag_helper(import_slot, false);
     for (unsigned i = 0; i < 6; i++) drc_b(0x0B);
     drc_setl(FC_RETOP);
     return true;
@@ -1428,34 +1493,125 @@ static bool drc_emit_zf_inline(uint32_t target, unsigned import_slot) {
             if (negate) drc_b(0x45);
         } else {
             drc_note_path(11);
-            drc_b(0x10); drc_uleb(import_slot);
+            drc_flag_helper(import_slot, false);
         }
         drc_setl(FC_RETOP);
         return true;
     }
     drc_note_path(12);
-
-    const uint32_t a_type = (uint32_t)(uintptr_t)&lflags.type;
-    const uint32_t a_res  = (uint32_t)(uintptr_t)&lf_resd;
     const uint32_t a_mask = (uint32_t)(uintptr_t)&drc_zf_mask[0];
 
-    drc_iconst(a_type); drc_load32();
+    drc_sget(SV_TYPE);
     drc_iconst(2); drc_b(0x74);
     drc_iconst(a_mask); drc_b(0x6A);
     drc_load32();
     drc_teel(DRC_LOCAL_SCRATCH);
     drc_b(0x04); drc_b(0x40);
-    drc_iconst(a_res); drc_load32();
+    drc_sget(SV_RES);
     drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x71);
     drc_b(0x45);
     if (negate) drc_b(0x45);
     drc_setl(FC_RETOP);
     drc_b(0x05);
-    drc_b(0x10); drc_uleb(import_slot);
+    drc_flag_helper(import_slot, false);
     drc_setl(FC_RETOP);
     drc_b(0x0B);
     return true;
 }
+
+/* Interrupt responsiveness: linked blocks chain without returning to
+ * the dispatcher, so a pending IRQ otherwise waits for the cycle
+ * budget to run out - up to a full emulated millisecond, which is
+ * enough to unsettle timer-paced real-mode games. The interpreter
+ * checks between instructions; checking at block entry gets within
+ * one block of that for two loads per block. */
+static void drc_emit_irq_check(void) {
+    const uint32_t a_flags = (uint32_t)(uintptr_t)DRCD_REG_FLAGS;
+    const uint32_t a_pic   = (uint32_t)(uintptr_t)&PIC_IRQCheck;
+    drc_iconst(a_flags); drc_load32();
+    drc_iconst(0x200u); drc_b(0x71);
+    drc_b(0x04); drc_b(0x40);            /* if (IF set) */
+    drc_iconst(a_pic); drc_load32();
+    drc_b(0x04); drc_b(0x40);            /* if (an IRQ is pending) */
+    drc_iconst(1);                        /* BR_Cycles */
+    drc_b(0x0F);                          /* return: let it deliver */
+    drc_b(0x0B); drc_b(0x0B);
+}
+
+/* Go on at cs:eip, from anywhere: look the address up in the dispatcher's cache
+ * and tail-call the block, or return to the dispatcher when it is not there. */
+static void drc_emit_ret_dispatch(void) {
+    const uint32_t a_csphys = (uint32_t)(uintptr_t)&Segs.phys[cs];
+    const uint32_t a_eip    = (uint32_t)(uintptr_t)&reg_eip;
+    const uint32_t a_cache  = (uint32_t)(uintptr_t)&drc_dispatch_cache[0];
+    const uint32_t a_gen    = (uint32_t)(uintptr_t)&drc_dispatch_gen;
+    drc_used_extra_locals = true;
+    /* ip = Segs.phys[cs] + reg_eip */
+    drc_iconst(a_csphys); drc_load32();
+    drc_iconst(a_eip); drc_load32();
+    drc_b(0x6A); drc_teel(DRC_LOCAL_SCRATCH);
+    /* entry = &cache[(ip ^ ip>>8) & (N-1)]; 16-byte entries */
+    drc_iconst(8); drc_b(0x76);
+    drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x73);
+    drc_iconst(DRC_DISPATCH_CACHE_SIZE - 1); drc_b(0x71);
+    drc_iconst(4); drc_b(0x74);
+    drc_iconst(a_cache); drc_b(0x6A);
+    drc_setl(DRC_LOCAL_V1);
+    /* miss if entry.ip != ip or entry.gen != current gen */
+    drc_getl(DRC_LOCAL_V1); drc_b(0x28); drc_uleb(0); drc_uleb(0);
+    drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x47);
+    drc_getl(DRC_LOCAL_V1); drc_b(0x28); drc_uleb(0); drc_uleb(4);
+    drc_iconst(a_gen); drc_load32(); drc_b(0x47);
+    drc_b(0x72);
+    drc_b(0x04); drc_b(0x40);
+    drc_iconst(0); drc_b(0x0F);         /* BR_Normal */
+    drc_b(0x0B);
+    /* tagged table index; 0 means the code was recycled */
+    drc_getl(DRC_LOCAL_V1); drc_b(0x28); drc_uleb(0); drc_uleb(8);
+    drc_iconst(0x7FFFFFFF); drc_b(0x71);
+    drc_teel(DRC_LOCAL_SCRATCH);
+    drc_b(0x45);
+    drc_b(0x04); drc_b(0x40);
+    drc_iconst(0); drc_b(0x0F);
+    drc_b(0x0B);
+    drc_getl(DRC_LOCAL_SCRATCH);
+    drc_b(0x13); drc_uleb(DRC_TYPE_BLOCK); drc_b(0x00);
+}
+
+/* A block that ends in a computed jump or call notes where it went last. */
+#define DRC_TARGETS 32u
+static bool drc_is_return(const DRCIRRec* first, const DRCIRRec* last) {
+    for (const DRCIRRec* r = first + 1; r < last; r++)
+        if (r->op == DRCIR_STOREW && r->a == FC_RETOP && r->x - (uint32_t)(uintptr_t)&reg_eip < 4u
+            && r[-1].op == DRCIR_CALL && (r[-1].x == (uint32_t)(uintptr_t)dynrec_pop_word || r[-1].x == (uint32_t)(uintptr_t)dynrec_pop_dword)) return true;
+    return false;
+}
+static void drc_emit_note_target(uint32_t* targets) {
+    const uint32_t a = (uint32_t)(uintptr_t)targets;
+    drc_iconst(a);
+    drc_iconst(a); drc_load32(); drc_teel(DRC_LOCAL_SCRATCH); drc_iconst(1); drc_b(0x6A);
+    drc_store32();
+    drc_getl(DRC_LOCAL_SCRATCH); drc_iconst(DRC_TARGETS - 1); drc_b(0x71); drc_iconst(2); drc_b(0x74);
+    drc_iconst(a + 4); drc_b(0x6A);
+    drc_iconst((uint32_t)(uintptr_t)&reg_eip); drc_load32();
+    drc_store32();
+}
+
+/* Count the block's runs down; at zero it becomes the start of a region. */
+static void drc_region_promote(CacheBlockDynRec* block);
+static void drc_emit_heat(CacheBlockDynRec* block, unsigned import_slot) {
+    const uint32_t a_heat = (uint32_t)(uintptr_t)&block->drc.heat;
+    drc_iconst(a_heat);
+    drc_iconst(a_heat); drc_load32(); drc_iconst(1); drc_b(0x6B); drc_teel(DRC_LOCAL_SCRATCH);
+    drc_store32();
+    drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x45);
+    drc_b(0x04); drc_b(0x40);
+    drc_iconst((uint32_t)(uintptr_t)block);
+    drc_b(0x10); drc_uleb(import_slot);
+    drc_b(0x0B);
+}
+
+static CacheBlockDynRec* drc_closing_block = NULL;
 
 /* translate the IR in [start,end) and hand it to the JS compiler.
  * returns the tagged xstart value (DRC_XSTART_TAG on failure keeps idx 0). */
@@ -1500,6 +1656,11 @@ static uint32_t drc_translate_and_compile(uint8_t* start, uint8_t* end) {
         if (seen) continue;
         if (ncalls >= 128) { drc_note_bail(6); return DRC_XSTART_TAG; }
         calls[ncalls] = r->x; call_nargs[ncalls] = r->b; call_hasret[ncalls] = r->c;
+        ncalls++;
+    }
+    if (drc_closing_block) {      /* last, see drc_emit_heat */
+        if (ncalls >= 128) { drc_note_bail(6); return DRC_XSTART_TAG; }
+        calls[ncalls] = (uint32_t)(uintptr_t)drc_region_promote; call_nargs[ncalls] = 1; call_hasret[ncalls] = 0;
         ncalls++;
     }
 
@@ -1576,24 +1737,8 @@ static uint32_t drc_translate_and_compile(uint8_t* start, uint8_t* end) {
         drc_used_extra_locals = false;
         drc_flag_type = -1;
 
-        /* Interrupt responsiveness: linked blocks chain without returning to
-         * the dispatcher, so a pending IRQ otherwise waits for the cycle
-         * budget to run out - up to a full emulated millisecond, which is
-         * enough to unsettle timer-paced real-mode games. The interpreter
-         * checks between instructions; checking at block entry gets within
-         * one block of that for two loads per block. */
-        {
-            const uint32_t a_flags = (uint32_t)(uintptr_t)DRCD_REG_FLAGS;
-            const uint32_t a_pic   = (uint32_t)(uintptr_t)&PIC_IRQCheck;
-            drc_iconst(a_flags); drc_load32();
-            drc_iconst(0x200u); drc_b(0x71);
-            drc_b(0x04); drc_b(0x40);            /* if (IF set) */
-            drc_iconst(a_pic); drc_load32();
-            drc_b(0x04); drc_b(0x40);            /* if (an IRQ is pending) */
-            drc_iconst(1);                        /* BR_Cycles */
-            drc_b(0x0F);                          /* return: let it deliver */
-            drc_b(0x0B); drc_b(0x0B);
-        }
+        drc_emit_irq_check();
+        if (drc_closing_block) drc_emit_heat(drc_closing_block, ncalls - 1);
 
         /* open one wasm block per branch target, outermost = latest target */
         for (unsigned i = ntargets; i-- > 0;) { (void)i; drc_b(0x02); drc_b(0x40); }
@@ -1684,43 +1829,9 @@ static uint32_t drc_translate_and_compile(uint8_t* start, uint8_t* end) {
                 case DRCIR_BOOL:
                     drc_getl(r->a); drc_b(0x45); drc_b(0x45); drc_setl(r->a);
                     DRC_FORGET(r->a); break;
-                case DRCIR_RETDISP: {
-                    const uint32_t a_csphys = (uint32_t)(uintptr_t)&Segs.phys[cs];
-                    const uint32_t a_eip    = (uint32_t)(uintptr_t)&reg_eip;
-                    const uint32_t a_cache  = (uint32_t)(uintptr_t)&drc_dispatch_cache[0];
-                    const uint32_t a_gen    = (uint32_t)(uintptr_t)&drc_dispatch_gen;
-                    drc_used_extra_locals = true;
-                    /* ip = Segs.phys[cs] + reg_eip */
-                    drc_iconst(a_csphys); drc_load32();
-                    drc_iconst(a_eip); drc_load32();
-                    drc_b(0x6A); drc_teel(DRC_LOCAL_SCRATCH);
-                    /* entry = &cache[(ip ^ ip>>8) & (N-1)]; 16-byte entries */
-                    drc_iconst(8); drc_b(0x76);
-                    drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x73);
-                    drc_iconst(DRC_DISPATCH_CACHE_SIZE - 1); drc_b(0x71);
-                    drc_iconst(4); drc_b(0x74);
-                    drc_iconst(a_cache); drc_b(0x6A);
-                    drc_setl(DRC_LOCAL_V1);
-                    /* miss if entry.ip != ip or entry.gen != current gen */
-                    drc_getl(DRC_LOCAL_V1); drc_b(0x28); drc_uleb(0); drc_uleb(0);
-                    drc_getl(DRC_LOCAL_SCRATCH); drc_b(0x47);
-                    drc_getl(DRC_LOCAL_V1); drc_b(0x28); drc_uleb(0); drc_uleb(4);
-                    drc_iconst(a_gen); drc_load32(); drc_b(0x47);
-                    drc_b(0x72);
-                    drc_b(0x04); drc_b(0x40);
-                    drc_iconst(0); drc_b(0x0F);         /* BR_Normal */
-                    drc_b(0x0B);
-                    /* tagged table index; 0 means the code was recycled */
-                    drc_getl(DRC_LOCAL_V1); drc_b(0x28); drc_uleb(0); drc_uleb(8);
-                    drc_iconst(0x7FFFFFFF); drc_b(0x71);
-                    drc_teel(DRC_LOCAL_SCRATCH);
-                    drc_b(0x45);
-                    drc_b(0x04); drc_b(0x40);
-                    drc_iconst(0); drc_b(0x0F);
-                    drc_b(0x0B);
-                    drc_getl(DRC_LOCAL_SCRATCH);
-                    drc_b(0x13); drc_uleb(DRC_TYPE_BLOCK); drc_b(0x00);
-                    break; }
+                case DRCIR_RETDISP:
+                    if (drc_closing_block && drc_closing_block->drc.targets) drc_emit_note_target(drc_closing_block->drc.targets);
+                    drc_emit_ret_dispatch(); break;
                 case DRCIR_SHRI:
                     drc_getl(r->a); drc_iconst(r->b); drc_b(0x76); drc_setl(r->a);
                     DRC_FORGET(r->a); break;
@@ -1774,6 +1885,16 @@ static uint32_t drc_translate_and_compile(uint8_t* start, uint8_t* end) {
                         DRC_FORGET_RANGE(a_lflags, (uint32_t)sizeof(lflags));
                         DRC_FORGET_RANGE(a_rflags, 4u);
                         break;
+                    }
+                    if (const int check = drc_push_fpu_check(r->x)) {
+                        if (check == 2) {
+                            drc_b(0x04); drc_b(0x7F);   /* if (result i32) */
+                            for (unsigned i = 0; i < r->b; i++) drc_getl(FC_OP1 + i);
+                            drc_b(0x10); drc_uleb(slot);
+                            drc_b(0x05); drc_iconst(0); drc_b(0x0B);
+                        }
+                        drc_setl(FC_RETOP); DRC_FORGET(FC_RETOP);
+                        break;                          /* (none of them touches registers or flags) */
                     }
                     for (unsigned i = 0; i < r->b; i++) drc_getl(FC_OP1 + i);
                     drc_b(0x10); drc_uleb(slot);        /* call <imported helper> */
@@ -1859,8 +1980,10 @@ static uint32_t drc_translate_and_compile(uint8_t* start, uint8_t* end) {
 /* block lifecycle hooks                                               */
 /* ------------------------------------------------------------------ */
 
-static CacheBlockDynRec* drc_closing_block = NULL;
 static uint8_t* drc_closing_start = NULL;
+
+static uint32_t drc_region_heat(uint32_t ip);
+static void drc_regions_forget(CacheBlockDynRec* block);
 
 static void cache_block_before_close(void) {
     drc_closing_block = cache.block.active;
@@ -1880,7 +2003,18 @@ static void cache_block_closing(uint8_t* block_start,Bitu block_size) {
     /* IR record stream must be 16-byte aligned in length */
     size_t len = (size_t)(end - block_start);
     len -= len % sizeof(DRCIRRec);
-    drc_closing_block->cache.xstart = (uint8_t*)(uintptr_t)drc_translate_and_compile(block_start, block_start + len);
+    CacheBlockDynRec* b = drc_closing_block;
+    const DRCIRRec* first = (const DRCIRRec*)block_start, *last = (const DRCIRRec*)(block_start + len);
+    b->drc.targets = NULL;
+    for (const DRCIRRec* r = first; r < last && !b->drc.targets; r++)
+        if (r->op == DRCIR_RETDISP && !drc_is_return(first, last)) b->drc.targets = (uint32_t*)calloc(DRC_TARGETS + 1, 4);
+    b->drc.fn = drc_translate_and_compile(block_start, block_start + len);
+    b->cache.xstart = (uint8_t*)(uintptr_t)b->drc.fn;
+    b->drc.ir_len = (uint32_t)len;
+    b->drc.ip = (uint32_t)SegPhys(cs) + reg_eip;
+    b->drc.fit = b->drc.hot = 0;
+    b->drc.own = NULL;
+    b->drc.heat = b->drc.heat0 = drc_region_heat(b->drc.ip);
     drc_closing_block = NULL;
 }
 
@@ -1898,6 +2032,11 @@ static uint8_t* drc_compile_range(uint8_t* start, uint8_t* end) {
 }
 
 static void drc_release_block_code(CacheBlockDynRec* block) {
+    drc_regions_forget(block);
+    free(block->drc.bytes);
+    free(block->drc.targets);
+    block->drc.bytes = NULL;
+    block->drc.targets = NULL;
     uint32_t v = (uint32_t)(uintptr_t)block->cache.xstart;
     if ((v & DRC_XSTART_TAG) && (v & 0x7FFFFFFFu)) {
         drc_wasm_release((int)(v & 0x7FFFFFFFu));

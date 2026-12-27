@@ -32,6 +32,11 @@ extern uint8_t enable_pse_extbits;
 extern uint8_t enable_pse_extmask;
 
 extern bool dos_kernel_disabled;
+#if defined(__EMSCRIPTEN__)
+/* On a page boundary, wherever the linker puts it: the tables in it are looked up at every memory access, and at an
+ * unlucky distance from the CPU's registers the same code (the normal core, so Windows 95) ran 10 to 15% slower. */
+alignas(4096)
+#endif
 PagingBlock paging;
 
 // Pagehandler implementation
@@ -1016,7 +1021,15 @@ void PAGING_UnlinkPages(PageNum lin_page,PageNum pages) {
 	}
 }
 
+#if defined(__EMSCRIPTEN__)
+extern "C" uint32_t drc_dispatch_gen;	// what the dynamic core remembers by linear address
+#define PAGING_FORGET_CODE() drc_dispatch_gen++
+#else
+#define PAGING_FORGET_CODE()
+#endif
+
 void PAGING_MapPage(PageNum lin_page,PageNum phys_page) {
+	PAGING_FORGET_CODE();
 	if (lin_page<LINK_START) {
 		paging.firstmb[lin_page]=(uint32_t)phys_page;
 		paging.tlb.read[lin_page]=nullptr;
@@ -1421,10 +1434,6 @@ void PAGING_SetWP(bool wp) {
 }
 
 int CPU_IsDynamicCore(void);
-
-#if defined(__EMSCRIPTEN__)
-extern "C" uint32_t drc_dispatch_gen;
-#endif
 
 void PAGING_Enable(bool enabled) {
 #if defined(__EMSCRIPTEN__)
