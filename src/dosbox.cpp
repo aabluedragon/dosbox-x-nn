@@ -757,6 +757,12 @@ void increaseticks() { //Make it return ticksRemain and set it in the function a
         return;
 
     if (ticksScheduled >= 250 || ticksDone >= 250 || (ticksAdded > TICKS_GAP_PANIC && ticksScheduled >= 5)) {
+#if C_EMSCRIPTEN
+        /* The time that went into translating code says nothing about how fast the code runs: a new
+         * level, or Windows 95 starting a program, would slow the machine down for seconds. */
+        ticksDone -= std::min((int32_t)CPU_TranslateMs, ticksDone / 2);
+        CPU_TranslateMs = 0;
+#endif
         if (ticksDone < 1) ticksDone = 1; // Protect against div by zero
         /* ratio we are aiming for is around 90% usage*/
 #if C_EMSCRIPTEN
@@ -844,6 +850,15 @@ void increaseticks() { //Make it return ticksRemain and set it in the function a
            ticksDone,
            ticksScheduled);
            */
+#if C_EMSCRIPTEN
+        /* What the two rules below take for a disturbance from outside can also be the machine itself: it was
+         * fast in a menu, and now every cycle writes to a 3D card. When it goes on, slow down. */
+        static unsigned int far_behind = 0;
+        if (ratio <= 10 || (ratio <= 120 && ticksDone >= 700)) {
+            if (++far_behind >= 2) DOSBOX_SetCycleMax(std::max<cpu_cycles_count_t>(CPU_CycleMax / 3, CPU_CYCLES_LOWER_LIMIT),false);
+        }
+        else far_behind = 0;
+#endif
            /* ratios below 1% are considered to be dropouts due to
               temporary load imbalance, the cycles adjusting is skipped */
         if (ratio > 10) {

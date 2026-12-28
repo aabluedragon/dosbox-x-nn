@@ -70,7 +70,11 @@ public:
 		link[index].to=toblock;
 		link[index].next=toblock->link[index].from;	// set target block
 		toblock->link[index].from=this;				// remember who links me
+#if defined(__EMSCRIPTEN__)
+		link[index].gen=drc_dispatch_gen;
+#endif
 	}
+	void Unlink(Bitu index);
 	struct {
 		uint16_t start,end;		// where in the page is the original code
 		CodePageHandlerDynRec * handler;			// page containing this code
@@ -94,6 +98,9 @@ public:
 		CacheBlockDynRec * to;		// this block can transfer control to the to-block
 		CacheBlockDynRec * next;
 		CacheBlockDynRec * from;	// the from-block can transfer control to this block
+#if defined(__EMSCRIPTEN__)
+		uint32_t gen;				// a link into another page holds for one state of the address mapping (drc_dispatch_gen)
+#endif
 	} link[2];	// maximum two links (conditional jumps)
 	CacheBlockDynRec * crossblock;
 #if defined(__EMSCRIPTEN__)
@@ -112,6 +119,7 @@ public:
 		uint32_t ir_len;		// bytes of records at cache.start
 		uint32_t heat,heat0;	// counts down as the block runs, and where it began
 		uint32_t ip;			// linear address it was translated at
+		uint32_t map_gen;		// one that goes on in the next page: the mapping in which that was looked at
 		uint8_t fit;			// can be in a region: 0 not looked at, 1 yes, 2 no
 		uint8_t hot;			// ran heat0 times
 		uint8_t big;			// translated as 32-bit code
@@ -240,8 +248,13 @@ public:
 		return is_current_block;
 	}
 
+	// ROM stays as it is, also while its code is translated: the BIOS clears a text screen beyond the
+	// end of the video memory, into the video BIOS
+	bool IsROM(void) const { return (old_pagehandler->flags & PFLAG_HASROM) != 0; }
+
 	// the following functions will clean all cache blocks that are invalid now due to the write
 	void writeb(PhysPt addr,uint8_t val) override {
+		if (GCC_UNLIKELY(IsROM())) return;
 		addr&=4095;
 		if (host_readb(hostmem+addr)==val) return;
 		host_writeb(hostmem+addr,val);
@@ -263,6 +276,7 @@ public:
 		InvalidateRange(addr,addr);
 	}
 	void writew(PhysPt addr,uint16_t val) override {
+		if (GCC_UNLIKELY(IsROM())) return;
 		addr&=4095;
 		if (host_readw(hostmem+addr)==val) return;
 		host_writew(hostmem+addr,val);
@@ -289,6 +303,7 @@ public:
 		InvalidateRange(addr,addr+(Bitu)1);
 	}
 	void writed(PhysPt addr,uint32_t val) override {
+		if (GCC_UNLIKELY(IsROM())) return;
 		addr&=4095;
 		if (host_readd(hostmem+addr)==val) return;
 		host_writed(hostmem+addr,val);
@@ -315,6 +330,7 @@ public:
 		InvalidateRange(addr,addr+(Bitu)3);
 	}
 	bool writeb_checked(PhysPt addr,uint8_t val) override {
+		if (GCC_UNLIKELY(IsROM())) return false;
 		addr&=4095;
 		if (host_readb(hostmem+addr)==val) return false;
 		// see if there's code where we are writing to
@@ -344,6 +360,7 @@ public:
 		return false;
 	}
 	bool writew_checked(PhysPt addr,uint16_t val) override {
+		if (GCC_UNLIKELY(IsROM())) return false;
 		addr&=4095;
 		if (host_readw(hostmem+addr)==val) return false;
 		// see if there's code where we are writing to
@@ -377,6 +394,7 @@ public:
 		return false;
 	}
 	bool writed_checked(PhysPt addr,uint32_t val) override {
+		if (GCC_UNLIKELY(IsROM())) return false;
 		addr&=4095;
 		if (host_readd(hostmem+addr)==val) return false;
 		// see if there's code where we are writing to
@@ -543,6 +561,21 @@ static CacheBlockDynRec * cache_getblock(void) {
 	return ret;
 }
 
+// take back a link to a block (not to the standard linkcode)
+void CacheBlockDynRec::Unlink(Bitu ind) {
+	// find it among those that lead to that block
+	CacheBlockDynRec * * wherelink=&link[ind].to->link[ind].from;
+	while (*wherelink != this && *wherelink) {
+		wherelink = &(*wherelink)->link[ind].next;
+	}
+	// now remove the link
+	if(*wherelink) 
+		*wherelink = (*wherelink)->link[ind].next;
+	else {
+		LOG(LOG_CPU,LOG_ERROR)("Cache anomaly. please investigate");
+	}
+}
+
 void CacheBlockDynRec::Clear(void) {
 #if defined(__EMSCRIPTEN__)
 	if (drc_park_next) {
@@ -566,19 +599,7 @@ void CacheBlockDynRec::Clear(void) {
 
 			fromlink=nextlink;
 		}
-		if (link[ind].to!=&link_blocks[ind]) {
-			// not linked to the standard linkcode, find the block that links to this block
-			CacheBlockDynRec * * wherelink=&link[ind].to->link[ind].from;
-			while (*wherelink != this && *wherelink) {
-				wherelink = &(*wherelink)->link[ind].next;
-			}
-			// now remove the link
-			if(*wherelink) 
-				*wherelink = (*wherelink)->link[ind].next;
-			else {
-				LOG(LOG_CPU,LOG_ERROR)("Cache anomaly. please investigate");
-			}
-		}
+		if (link[ind].to!=&link_blocks[ind]) Unlink(ind);
 	} else 
 		cache_addunusedblock(this);
 	if (crossblock) {

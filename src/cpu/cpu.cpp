@@ -217,6 +217,9 @@ cpu_cycles_count_t CPU_CycleUp = 0;
 cpu_cycles_count_t CPU_CycleDown = 0;
 cpu_cycles_count_t CPU_CyclesSet = 3000;
 cpu_cycles_count_t CPU_IODelayRemoved = 0;
+#if defined(__EMSCRIPTEN__)
+double CPU_TranslateMs = 0;		// spent on translating code since the last guess of the cycles
+#endif
 char core_mode[16];
 CPU_Decoder * cpudecoder;
 bool CPU_CycleAutoAdjust = false;
@@ -260,6 +263,17 @@ int CPU_IsDynamicCore(void) {
         return 2;
 #endif
     return 0;
+}
+
+/* "use dynamic core with paging on = auto": may the dynamic core run while paging is on? */
+bool CPU_UseDynamicCoreWithPaging(bool paging_enabled) {
+    switch (CPU_IsDynamicCore()) {
+        case 1: return paging_enabled && dos_kernel_disabled;
+#if !defined(__EMSCRIPTEN__)   /* there it runs guest systems too, see web/README.md */
+        case 2: return paging_enabled && !dos_kernel_disabled;
+#endif
+        default: return paging_enabled;
+    }
 }
 
 void menu_update_cputype(void) {
@@ -3792,8 +3806,7 @@ public:
 		const char *dynamic_core_paging = section->Get_string("use dynamic core with paging on");
 		auto_determine_dynamic_core_paging = !strlen(dynamic_core_paging) || !strcasecmp(dynamic_core_paging, "auto") || !strcasecmp(dynamic_core_paging, "-1");
 		if (auto_determine_dynamic_core_paging) {
-			int coretype=CPU_IsDynamicCore();
-			use_dynamic_core_with_paging = coretype==1?PAGING_Enabled()&&dos_kernel_disabled:(coretype==2?PAGING_Enabled()&&!dos_kernel_disabled:PAGING_Enabled());
+			use_dynamic_core_with_paging = CPU_UseDynamicCoreWithPaging(PAGING_Enabled());
 		} else {
 			use_dynamic_core_with_paging = !strcasecmp(dynamic_core_paging, "true") || !strcasecmp(dynamic_core_paging, "1");
 		}

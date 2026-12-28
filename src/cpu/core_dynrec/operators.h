@@ -1655,6 +1655,60 @@ static void DRC_CALL_CONV dynrec_std(void) {
 }
 
 
+#if defined(__EMSCRIPTEN__)
+/* Segment limits. This core knows none, except when paging is on: then it checks them where the
+ * normal core does, for Windows 95 reads past the end of a segment on purpose while it starts and
+ * waits for the fault. These return true when the normal core has to run the instruction (it
+ * raises the fault): the block is left as if it had changed its own code. */
+static bool dynrec_to_normal_core(bool wanted) {
+	if (wanted) cpu.exception.which=SMC_CURRENT_BLOCK;
+	return wanted;
+}
+static bool dynrec_past_limit(Bitu seg,uint64_t first,uint64_t last) {
+	if (Segs.expanddown[seg]) return first<=Segs.limit[seg];
+	return last>Segs.limit[seg] && Segs.limit[seg]!=(PhysPt)(~0UL);
+}
+/* mov al/ax/eax from or to a fixed offset */
+static bool dynrec_limit_direct(uint32_t seg,uint32_t offset,uint32_t size) {
+	return dynrec_to_normal_core(dynrec_past_limit(seg,offset,(uint64_t)offset+size-1));
+}
+/* string instructions; bits 0-2 and 3-5: the segments, 6: uses (e)si, 7: uses es:(e)di,
+ * 8-9: size of an element, 10: repeated, 11: 32 bit addresses */
+static bool dynrec_limit_string(uint32_t info) {
+	const bool big=info&0x800;
+	const uint64_t count=!(info&0x400) ? 1u : big ? reg_ecx : reg_cx;
+	if (!count) return false;
+	const uint32_t size=1u<<((info>>8)&3);
+	const uint64_t span=(count-1)*size;
+	const auto past=[span,size](Bitu seg,uint32_t index) {
+		uint64_t first=index,last=(uint64_t)index+size-1;
+		if (cpu.direction>=0) last+=span;
+		else if (span<=first) first-=span;
+		else return true;		// (it goes round, so the normal core has to look)
+		return dynrec_past_limit(seg,first,last);
+	};
+	return dynrec_to_normal_core(((info&0x40) && past(info&7,big?reg_esi:reg_si)) || ((info&0x80) && past((info>>3)&7,big?reg_edi:reg_di)));
+}
+/* mov [di],r8 in 16 bit code: not into a code segment */
+static bool dynrec_code_segment(uint32_t seg) {
+	if (!cpu.pmode || (reg_flags&FLAG_VM)) return false;
+	Descriptor desc;
+	if (!cpu.gdt.GetDescriptor(SegValue((SegNames)seg),desc)) return false;
+	return dynrec_to_normal_core(desc.Type()==DESC_CODE_R_NC_A || desc.Type()==DESC_CODE_R_NC_NA);
+}
+#endif
+
+/* A page can be missing in the middle of a string instruction: the guest goes on
+ * with it once the page is there, so the counter has to say how much is left.
+ * (Without a repeat prefix it fails at the first, and the counter stays.) */
+#if defined(__EMSCRIPTEN__)
+#define DRC_STRING_BEGIN const auto count_all=count; try {
+#define DRC_STRING_END(counter) } catch (const GuestPageFaultException&) { counter-=count_all-count; CPU_Cycles+=(Bits)count; throw; }
+#else
+#define DRC_STRING_BEGIN
+#define DRC_STRING_END(counter)
+#endif
+
 static uint16_t DRC_CALL_CONV dynrec_movsb_word(uint16_t count,int16_t add_index,PhysPt si_base,PhysPt di_base) DRC_FC;
 static uint16_t DRC_CALL_CONV dynrec_movsb_word(uint16_t count,int16_t add_index,PhysPt si_base,PhysPt di_base) {
 	uint16_t count_left;
@@ -1678,11 +1732,14 @@ static uint16_t DRC_CALL_CONV dynrec_movsb_word(uint16_t count,int16_t add_index
 	 * uncharged rep makes the guest effectively faster than its cycle
 	 * setting, which speed-sensitive real-mode games notice */
 	CPU_Cycles -= (Bits)count;
+	DRC_STRING_BEGIN
 	for (;count>0;count--) {
 		mem_writeb(di_base+reg_di,mem_readb(si_base+reg_si));
 		reg_si+=add_index;
 		reg_di+=add_index;
 	}
+	DRC_STRING_END(reg_cx)
+
 	return count_left;
 }
 
@@ -1709,11 +1766,14 @@ static uint32_t DRC_CALL_CONV dynrec_movsb_dword(uint32_t count,int32_t add_inde
 	 * uncharged rep makes the guest effectively faster than its cycle
 	 * setting, which speed-sensitive real-mode games notice */
 	CPU_Cycles -= (Bits)count;
+	DRC_STRING_BEGIN
 	for (;count>0;count--) {
 		mem_writeb(di_base+reg_edi,mem_readb(si_base+reg_esi));
 		reg_esi+=add_index;
 		reg_edi+=add_index;
 	}
+	DRC_STRING_END(reg_ecx)
+
 	return count_left;
 }
 
@@ -1741,11 +1801,14 @@ static uint16_t DRC_CALL_CONV dynrec_movsw_word(uint16_t count,int16_t add_index
 	 * setting, which speed-sensitive real-mode games notice */
 	CPU_Cycles -= (Bits)count;
 	add_index<<=1;
+	DRC_STRING_BEGIN
 	for (;count>0;count--) {
 		mem_writew(di_base+reg_di,mem_readw(si_base+reg_si));
 		reg_si+=add_index;
 		reg_di+=add_index;
 	}
+	DRC_STRING_END(reg_cx)
+
 	return count_left;
 }
 
@@ -1773,11 +1836,14 @@ static uint32_t DRC_CALL_CONV dynrec_movsw_dword(uint32_t count,int32_t add_inde
 	 * setting, which speed-sensitive real-mode games notice */
 	CPU_Cycles -= (Bits)count;
 	add_index<<=1;
+	DRC_STRING_BEGIN
 	for (;count>0;count--) {
 		mem_writew(di_base+reg_edi,mem_readw(si_base+reg_esi));
 		reg_esi+=add_index;
 		reg_edi+=add_index;
 	}
+	DRC_STRING_END(reg_ecx)
+
 	return count_left;
 }
 
@@ -1805,11 +1871,14 @@ static uint16_t DRC_CALL_CONV dynrec_movsd_word(uint16_t count,int16_t add_index
 	 * setting, which speed-sensitive real-mode games notice */
 	CPU_Cycles -= (Bits)count;
 	add_index<<=2;
+	DRC_STRING_BEGIN
 	for (;count>0;count--) {
 		mem_writed(di_base+reg_di,mem_readd(si_base+reg_si));
 		reg_si+=add_index;
 		reg_di+=add_index;
 	}
+	DRC_STRING_END(reg_cx)
+
 	return count_left;
 }
 
@@ -1837,11 +1906,14 @@ static uint32_t DRC_CALL_CONV dynrec_movsd_dword(uint32_t count,int32_t add_inde
 	 * setting, which speed-sensitive real-mode games notice */
 	CPU_Cycles -= (Bits)count;
 	add_index<<=2;
+	DRC_STRING_BEGIN
 	for (;count>0;count--) {
 		mem_writed(di_base+reg_edi,mem_readd(si_base+reg_esi));
 		reg_esi+=add_index;
 		reg_edi+=add_index;
 	}
+	DRC_STRING_END(reg_ecx)
+
 	return count_left;
 }
 
@@ -1869,10 +1941,13 @@ static uint16_t DRC_CALL_CONV dynrec_lodsb_word(uint16_t count,int16_t add_index
 	 * uncharged rep makes the guest effectively faster than its cycle
 	 * setting, which speed-sensitive real-mode games notice */
 	CPU_Cycles -= (Bits)count;
+	DRC_STRING_BEGIN
 	for (;count>0;count--) {
 		reg_al=mem_readb(si_base+reg_si);
 		reg_si+=add_index;
 	}
+	DRC_STRING_END(reg_cx)
+
 	return count_left;
 }
 
@@ -1899,10 +1974,13 @@ static uint32_t DRC_CALL_CONV dynrec_lodsb_dword(uint32_t count,int32_t add_inde
 	 * uncharged rep makes the guest effectively faster than its cycle
 	 * setting, which speed-sensitive real-mode games notice */
 	CPU_Cycles -= (Bits)count;
+	DRC_STRING_BEGIN
 	for (;count>0;count--) {
 		reg_al=mem_readb(si_base+reg_esi);
 		reg_esi+=add_index;
 	}
+	DRC_STRING_END(reg_ecx)
+
 	return count_left;
 }
 
@@ -1930,10 +2008,13 @@ static uint16_t DRC_CALL_CONV dynrec_lodsw_word(uint16_t count,int16_t add_index
 	 * setting, which speed-sensitive real-mode games notice */
 	CPU_Cycles -= (Bits)count;
 	add_index<<=1;
+	DRC_STRING_BEGIN
 	for (;count>0;count--) {
 		reg_ax=mem_readw(si_base+reg_si);
 		reg_si+=add_index;
 	}
+	DRC_STRING_END(reg_cx)
+
 	return count_left;
 }
 
@@ -1961,10 +2042,13 @@ static uint32_t DRC_CALL_CONV dynrec_lodsw_dword(uint32_t count,int32_t add_inde
 	 * setting, which speed-sensitive real-mode games notice */
 	CPU_Cycles -= (Bits)count;
 	add_index<<=1;
+	DRC_STRING_BEGIN
 	for (;count>0;count--) {
 		reg_ax=mem_readw(si_base+reg_esi);
 		reg_esi+=add_index;
 	}
+	DRC_STRING_END(reg_ecx)
+
 	return count_left;
 }
 
@@ -1992,10 +2076,13 @@ static uint16_t DRC_CALL_CONV dynrec_lodsd_word(uint16_t count,int16_t add_index
 	 * setting, which speed-sensitive real-mode games notice */
 	CPU_Cycles -= (Bits)count;
 	add_index<<=2;
+	DRC_STRING_BEGIN
 	for (;count>0;count--) {
 		reg_eax=mem_readd(si_base+reg_si);
 		reg_si+=add_index;
 	}
+	DRC_STRING_END(reg_cx)
+
 	return count_left;
 }
 
@@ -2023,10 +2110,13 @@ static uint32_t DRC_CALL_CONV dynrec_lodsd_dword(uint32_t count,int32_t add_inde
 	 * setting, which speed-sensitive real-mode games notice */
 	CPU_Cycles -= (Bits)count;
 	add_index<<=2;
+	DRC_STRING_BEGIN
 	for (;count>0;count--) {
 		reg_eax=mem_readd(si_base+reg_esi);
 		reg_esi+=add_index;
 	}
+	DRC_STRING_END(reg_ecx)
+
 	return count_left;
 }
 
@@ -2054,10 +2144,13 @@ static uint16_t DRC_CALL_CONV dynrec_stosb_word(uint16_t count,int16_t add_index
 	 * uncharged rep makes the guest effectively faster than its cycle
 	 * setting, which speed-sensitive real-mode games notice */
 	CPU_Cycles -= (Bits)count;
+	DRC_STRING_BEGIN
 	for (;count>0;count--) {
 		mem_writeb(di_base+reg_di,reg_al);
 		reg_di+=add_index;
 	}
+	DRC_STRING_END(reg_cx)
+
 	return count_left;
 }
 
@@ -2084,10 +2177,13 @@ static uint32_t DRC_CALL_CONV dynrec_stosb_dword(uint32_t count,int32_t add_inde
 	 * uncharged rep makes the guest effectively faster than its cycle
 	 * setting, which speed-sensitive real-mode games notice */
 	CPU_Cycles -= (Bits)count;
+	DRC_STRING_BEGIN
 	for (;count>0;count--) {
 		mem_writeb(di_base+reg_edi,reg_al);
 		reg_edi+=add_index;
 	}
+	DRC_STRING_END(reg_ecx)
+
 	return count_left;
 }
 
@@ -2115,10 +2211,13 @@ static uint16_t DRC_CALL_CONV dynrec_stosw_word(uint16_t count,int16_t add_index
 	 * setting, which speed-sensitive real-mode games notice */
 	CPU_Cycles -= (Bits)count;
 	add_index<<=1;
+	DRC_STRING_BEGIN
 	for (;count>0;count--) {
 		mem_writew(di_base+reg_di,reg_ax);
 		reg_di+=add_index;
 	}
+	DRC_STRING_END(reg_cx)
+
 	return count_left;
 }
 
@@ -2146,10 +2245,13 @@ static uint32_t DRC_CALL_CONV dynrec_stosw_dword(uint32_t count,int32_t add_inde
 	 * setting, which speed-sensitive real-mode games notice */
 	CPU_Cycles -= (Bits)count;
 	add_index<<=1;
+	DRC_STRING_BEGIN
 	for (;count>0;count--) {
 		mem_writew(di_base+reg_edi,reg_ax);
 		reg_edi+=add_index;
 	}
+	DRC_STRING_END(reg_ecx)
+
 	return count_left;
 }
 
@@ -2177,10 +2279,13 @@ static uint16_t DRC_CALL_CONV dynrec_stosd_word(uint16_t count,int16_t add_index
 	 * setting, which speed-sensitive real-mode games notice */
 	CPU_Cycles -= (Bits)count;
 	add_index<<=2;
+	DRC_STRING_BEGIN
 	for (;count>0;count--) {
 		mem_writed(di_base+reg_di,reg_eax);
 		reg_di+=add_index;
 	}
+	DRC_STRING_END(reg_cx)
+
 	return count_left;
 }
 
@@ -2208,10 +2313,13 @@ static uint32_t DRC_CALL_CONV dynrec_stosd_dword(uint32_t count,int32_t add_inde
 	 * setting, which speed-sensitive real-mode games notice */
 	CPU_Cycles -= (Bits)count;
 	add_index<<=2;
+	DRC_STRING_BEGIN
 	for (;count>0;count--) {
 		mem_writed(di_base+reg_edi,reg_eax);
 		reg_edi+=add_index;
 	}
+	DRC_STRING_END(reg_ecx)
+
 	return count_left;
 }
 

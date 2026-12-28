@@ -64,6 +64,9 @@ extern cpu_cycles_count_t CPU_OldCycleMax;
 extern cpu_cycles_count_t CPU_CyclePercUsed;
 extern cpu_cycles_count_t CPU_CycleLimit;
 extern cpu_cycles_count_t CPU_IODelayRemoved;
+#if defined(__EMSCRIPTEN__)
+extern double CPU_TranslateMs;
+#endif
 extern cpu_cycles_count_t CPU_CyclesSet;
 extern unsigned char CPU_AutoDetermineMode;
 extern char core_mode[16];

@@ -78,6 +78,11 @@ static INLINE uint8_t LockPrefixRead(PhysPt address) {
 	instruction is encountered.
 */
 
+#if defined(__EMSCRIPTEN__)
+// Not zero: the next page is not there. Instructions that start behind this place could reach into it.
+static Bitu drc_page_limit = 0;
+#endif
+
 static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,PhysPt start,Bitu max_opcodes) {
 	cache_remap_rw();
 
@@ -107,6 +112,9 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 
 	decode.cycles=0;
 	while (max_opcodes--) {
+#if defined(__EMSCRIPTEN__)
+		if (drc_page_limit && decode.page.index>drc_page_limit) break;
+#endif
 		// Init prefixes
 		decode.big_addr=cpu.code.big;
 		decode.big_op=cpu.code.big;
@@ -115,6 +123,9 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 		decode.rep=REP_NONE;
 		decode.cycles++;
 		decode.op_start=decode.code;
+#if defined(__EMSCRIPTEN__)
+		drc_op_start=(uint32_t)(decode.op_start-decode.code_start);
+#endif
 restart_prefix:
 		Bitu opcode;
 		if (!decode.page.invmap) opcode=decode_fetchb();

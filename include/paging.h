@@ -200,6 +200,7 @@ void PAGING_ForgetCode(void);		// addresses are mapped anew: what the dynamic co
 
 void PAGING_LinkPage(PageNum lin_page,PageNum phys_page);
 void PAGING_UnlinkPages(PageNum lin_page,PageNum pages);
+void PAGING_UnlinkPhysPage(PageNum phys_page);
 /* This maps the page directly, only use when paging is disabled */
 void PAGING_MapPage(PageNum lin_page,PageNum phys_page);
 bool PAGING_MakePhysPage(PageNum &page);

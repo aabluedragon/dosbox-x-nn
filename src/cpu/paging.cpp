@@ -31,7 +31,6 @@ extern bool enable_pse;
 extern uint8_t enable_pse_extbits;
 extern uint8_t enable_pse_extmask;
 
-extern bool dos_kernel_disabled;
 #if defined(__EMSCRIPTEN__)
 /* On a page boundary, wherever the linker puts it: the tables in it are looked up at every memory access, and at an
  * unlucky distance from the CPU's registers the same code (the normal core, so Windows 95) ran 10 to 15% slower. */
@@ -1035,6 +1034,20 @@ void PAGING_UnlinkPages(PageNum lin_page,PageNum pages) {
 	}
 }
 
+/* Forget every address a physical page is known under, for instance because it gets
+ * another handler: a page can be mapped at several (Windows 95 has a virtual machine's
+ * memory both at 0 and at its own high address), and all have to reach that handler. */
+void PAGING_UnlinkPhysPage(PageNum phys_page) {
+	for (Bitu i=0;i<paging.links.used;i++) {
+		const PageNum lin_page=paging.links.entries[i];
+		if ((paging.tlb.phys_page[lin_page]&PHYSPAGE_ADDR)!=phys_page) continue;
+		paging.tlb.read[lin_page]=nullptr;
+		paging.tlb.write[lin_page]=nullptr;
+		paging.tlb.readhandler[lin_page]=&init_page_handler;
+		paging.tlb.writehandler[lin_page]=&init_page_handler;
+	}
+}
+
 void PAGING_MapPage(PageNum lin_page,PageNum phys_page) {
 	PAGING_FORGET_CODE();
 	if (lin_page<LINK_START) {
@@ -1445,6 +1458,7 @@ void PAGING_SetWP(bool wp) {
 }
 
 int CPU_IsDynamicCore(void);
+bool CPU_UseDynamicCoreWithPaging(bool paging_enabled);
 
 void PAGING_Enable(bool enabled) {
 	PAGING_FORGET_CODE();
@@ -1452,8 +1466,10 @@ void PAGING_Enable(bool enabled) {
 	if (paging.enabled==enabled) return;
 	paging.enabled=enabled;
 	if (auto_determine_dynamic_core_paging) {
-		int coretype=CPU_IsDynamicCore();
-		if (coretype) use_dynamic_core_with_paging = coretype==1?enabled&&dos_kernel_disabled:enabled&&!dos_kernel_disabled;
+#if !defined(__EMSCRIPTEN__)
+		if (CPU_IsDynamicCore())
+#endif
+			use_dynamic_core_with_paging = CPU_UseDynamicCoreWithPaging(enabled);
 	}
 	if (enabled) {
 //		LOG(LOG_PAGING,LOG_NORMAL)("Enabled");

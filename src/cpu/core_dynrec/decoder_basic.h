@@ -195,6 +195,7 @@ static bool MakeCodePage(Bitu lin_addr,CodePageHandlerDynRec * &cph) {
 	cpagehandler->SetupAt(phys_page,handler);
 	MEM_SetPageHandler(phys_page,1,cpagehandler);
 	PAGING_UnlinkPages(lin_page,1);
+	if (paging.enabled) PAGING_UnlinkPhysPage(phys_page);
 	cph=cpagehandler;
 	return false;
 }
@@ -496,11 +497,17 @@ static INLINE void dyn_set_eip_last_end(HostReg reg) {
 	gen_mov_word_to_reg(reg,&reg_eip,true);
 	gen_add_imm(reg,(uint32_t)(decode.code-decode.code_start));
 	gen_add_direct_word(&reg_eip,decode.op_start-decode.code_start,decode.big_op);
+#if defined(__EMSCRIPTEN__)
+	drc_op_start=0;
+#endif
 }
 
 // set reg_eip to the start of the current instruction
 static INLINE void dyn_set_eip_last(void) {
 	gen_add_direct_word(&reg_eip,decode.op_start-decode.code_start,cpu.code.big);
+#if defined(__EMSCRIPTEN__)
+	drc_op_start=0;
+#endif
 }
 
 // set reg_eip to the start of the next instruction
@@ -625,6 +632,15 @@ static BlockReturnDynRec DynRunException(uint32_t eip_add,uint32_t cycle_sub) {
 	reg_eip+=eip_add;
 	CPU_Cycles-=cycle_sub;
 	if (cpu.exception.which==SMC_CURRENT_BLOCK) return BR_SMCBlock;
+#if defined(__EMSCRIPTEN__)
+	if (cpu.exception.which==EXCEPTION_PF) {	// the same way as from a helper, see CPU_Core_Dynrec_Run
+		drc_fault_op=0;
+		throw GuestPageFaultException(paging.cr2,0,cpu.exception.error);
+	}
+#endif
+#if defined(__EMSCRIPTEN__)
+	drc_fault_op=0;		// (its delivery can need a page that is missing)
+#endif
 	CPU_Exception(cpu.exception.which,cpu.exception.error);
 	return BR_Normal;
 }

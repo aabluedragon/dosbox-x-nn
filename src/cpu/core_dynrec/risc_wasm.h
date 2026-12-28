@@ -95,7 +95,7 @@ enum {
     DRCIR_LEA1,        // a=dst c=scale x=imm
     DRCIR_STOREI,      // x=addr y=imm (32bit)
     DRCIR_ADDDIR,      // x=addr y=imm b=dword
-    DRCIR_CALL,        // x=funcidx b=nargs c=hasret
+    DRCIR_CALL,        // x=funcidx b=nargs c=hasret y=drc_op_start
     DRCIR_SIMPLE,      // x=flags_type (RETOP = OP1 <op> OP2)
     DRCIR_JMPPTR,      // x=ptr y=offset  (tail call *( *(u32*)ptr + offset ))
     DRCIR_BR,          // a=cond(0=z,1=nz,2=leqz) b=reg c=width(8/16/32) x=target(abs IR ptr)
@@ -391,8 +391,17 @@ template <typename R, typename... A> struct drc_sig<R(*)(A...)> {
 };
 template <typename R, typename... A> struct drc_sig<R(A...)> : drc_sig<R(*)(A...)> {};
 
+/* How far the instruction being translated is from where reg_eip points while
+ * it runs. A helper that finds a page missing throws (GuestPageFaultException)
+ * and the core puts the guest back at the instruction: generated code leaves
+ * this number in drc_fault_op before it calls one that can. */
+static uint32_t drc_op_start = 0;
+static uint32_t drc_fault_op = 0;
+static bool drc_may_fault(uint32_t fn);      /* region_wasm.h */
+
 template <typename T> static void INLINE gen_call_function_raw(const T func) {
     DRCIRRec* r = drcir_emit(DRCIR_CALL);
+    r->y = drc_op_start;
     r->x = (uint32_t)(uintptr_t)func;   /* emscripten fn ptr == table index */
     r->b = (uint8_t)drc_sig<T>::nargs;
     r->c = (uint8_t)drc_sig<T>::hasret;
@@ -688,7 +697,26 @@ static bool drc_emit_mem_inline(uint32_t target, unsigned import_slot) {
  * uses, with the ESP update fused; a page-straddling or unmapped access
  * falls back to the original helper, which also preserves fault ordering
  * (memory access first, ESP update after). */
-static bool drc_emit_pushpop_inline(uint32_t target, unsigned import_slot) {
+/* Segment limits (operators.h): a=segment and z=last byte, or b=both segments in a. The
+ * helper only has to look when one of them has a limit; whether it has is pushed here. */
+static bool dynrec_limit_direct(uint32_t seg, uint32_t offset, uint32_t size);
+static bool dynrec_limit_string(uint32_t info);
+static bool drc_push_limit_check(const DRCIRRec* r) {
+    const bool string = r->x == (uint32_t)(uintptr_t)dynrec_limit_string;
+    if (!string && r->x != (uint32_t)(uintptr_t)dynrec_limit_direct) return false;
+    const unsigned s1 = r->a & 7u, s2 = (r->a >> 3) & 7u;
+    drc_iconst((uint32_t)(uintptr_t)&Segs.limit[s1]); drc_load32();
+    if (string) {
+        if (s1 != s2) { drc_iconst((uint32_t)(uintptr_t)&Segs.limit[s2]); drc_load32(); drc_b(0x71); }
+        drc_iconst(0xFFFFFFFFu); drc_b(0x47);
+    } else { drc_iconst(r->z); drc_b(0x49); }
+    drc_iconst((uint32_t)(uintptr_t)&Segs.expanddown[s1]); drc_load8u(); drc_b(0x72);
+    if (string && s1 != s2) { drc_iconst((uint32_t)(uintptr_t)&Segs.expanddown[s2]); drc_load8u(); drc_b(0x72); }
+    return true;
+}
+
+static void drc_emit_op_start(uint32_t op_start) { drc_iconst((uint32_t)(uintptr_t)&drc_fault_op); drc_iconst(op_start); drc_store32(); }
+static bool drc_emit_pushpop_inline(uint32_t target, unsigned import_slot, uint32_t op_start) {
     unsigned width; bool is_push;
     if      (target == (uint32_t)(uintptr_t)dynrec_push_dword) { width = 4; is_push = true;  }
     else if (target == (uint32_t)(uintptr_t)dynrec_push_word)  { width = 2; is_push = true;  }
@@ -754,6 +782,7 @@ static bool drc_emit_pushpop_inline(uint32_t target, unsigned import_slot) {
     }
 
     drc_b(0x05);                                                 /* else: helper */
+    drc_emit_op_start(op_start);
     if (is_push) { drc_getl(FC_OP1); drc_b(0x10); drc_uleb(import_slot); }
     else { drc_b(0x10); drc_uleb(import_slot); drc_setl(FC_RETOP); }
     drc_b(0x0B);
@@ -1613,6 +1642,20 @@ static void drc_emit_heat(CacheBlockDynRec* block, unsigned import_slot) {
 
 static CacheBlockDynRec* drc_closing_block = NULL;
 
+static INLINE uint32_t drc_link_index(const CacheBlockDynRec* b, uint32_t to_ptr) {
+    return to_ptr == (uint32_t)(uintptr_t)&b->link[1].to ? 1u : 0u;
+}
+/* Can this jump of a block's lead into another page than the one it starts in? */
+static bool drc_leaves_page(const CacheBlockDynRec* b, const DRCIRRec* first, const DRCIRRec* jump) {
+    for (const DRCIRRec* r = jump; r-- > first && r + 4 >= jump;)
+        if (r->op == DRCIR_ADDDIR && r->x == (uint32_t)(uintptr_t)&reg_eip)
+            return !r->b || b->page.start + r->y > 4095u;
+        else if (r->op == DRCIR_STOREW && r->x == (uint32_t)(uintptr_t)&reg_eip)      /* a call: eip + number */
+            return !(r->b && r - 2 >= first && r[-1].op == DRCIR_ADDI && r[-1].a == r->a && r[-2].op == DRCIR_LOADW
+                     && r[-2].a == r->a && r[-2].x == (uint32_t)(uintptr_t)&reg_eip) || b->page.start + r[-1].x > 4095u;
+    return true;
+}
+
 /* translate the IR in [start,end) and hand it to the JS compiler.
  * returns the tagged xstart value (DRC_XSTART_TAG on failure keeps idx 0). */
 /* The tables are used again only as tables: a block that is discarded while it
@@ -1753,6 +1796,12 @@ static uint32_t drc_translate_and_compile(uint8_t* start, uint8_t* end) {
         drc_used_extra_locals = false;
         drc_flag_type = -1;
 
+        if (drc_closing_block && drc_closing_block->crossblock) {
+            /* goes on in the next page: is that still the one it was made from? The core knows */
+            drc_iconst((uint32_t)(uintptr_t)&drc_closing_block->drc.map_gen); drc_load32();
+            drc_iconst((uint32_t)(uintptr_t)&drc_dispatch_gen); drc_load32(); drc_b(0x47);
+            drc_b(0x04); drc_b(0x40); drc_iconst(BR_Normal); drc_b(0x0F); drc_b(0x0B);
+        }
         drc_emit_irq_check();
         if (drc_closing_block) drc_emit_heat(drc_closing_block, ncalls - 1);
 
@@ -1882,7 +1931,7 @@ static uint32_t drc_translate_and_compile(uint8_t* start, uint8_t* end) {
                     for (unsigned i = 0; i < ncalls; i++) if (calls[i] == r->x) { slot = i; found = true; break; }
                     if (!found) { drc_note_bail(5); return DRC_XSTART_TAG; }
                     if (drc_emit_mem_inline(r->x, slot)) { DRC_FORGET_ALL(); break; }
-                    if (drc_emit_pushpop_inline(r->x, slot)) { DRC_FORGET_ALL(); break; }
+                    if (drc_emit_pushpop_inline(r->x, slot, r->y)) { DRC_FORGET_ALL(); break; }
                     if (drc_emit_zf_inline(r->x, slot)) { DRC_FORGET(FC_RETOP); break; }
                     if (drc_emit_cf_inline(r->x, slot)) { DRC_FORGET(FC_RETOP); break; }
                     if (drc_emit_cond_inline(r->x, slot)) { DRC_FORGET(FC_RETOP); break; }
@@ -1912,6 +1961,15 @@ static uint32_t drc_translate_and_compile(uint8_t* start, uint8_t* end) {
                         drc_setl(FC_RETOP); DRC_FORGET(FC_RETOP);
                         break;                          /* (none of them touches registers or flags) */
                     }
+                    if (drc_push_limit_check(r)) {
+                        drc_b(0x04); drc_b(0x7F);
+                        for (unsigned i = 0; i < r->b; i++) drc_getl(FC_OP1 + i);
+                        drc_b(0x10); drc_uleb(slot);
+                        drc_b(0x05); drc_iconst(0); drc_b(0x0B);
+                        drc_setl(FC_RETOP); DRC_FORGET(FC_RETOP);
+                        break;
+                    }
+                    if (drc_may_fault(r->x)) drc_emit_op_start(r->y);
                     for (unsigned i = 0; i < r->b; i++) drc_getl(FC_OP1 + i);
                     drc_b(0x10); drc_uleb(slot);        /* call <imported helper> */
                     if (r->c) drc_setl(FC_RETOP);
@@ -1921,6 +1979,13 @@ static uint32_t drc_translate_and_compile(uint8_t* start, uint8_t* end) {
                 }
                 case DRCIR_SIMPLE: drc_emit_simple(r->x); DRC_FORGET(FC_RETOP); break;
                 case DRCIR_JMPPTR:
+                    if (drc_closing_block && drc_leaves_page(drc_closing_block, first, r)) {
+                        /* the addresses were mapped anew since it was linked: look the target up again */
+                        const uint32_t k = drc_link_index(drc_closing_block, r->x);
+                        drc_iconst((uint32_t)(uintptr_t)&drc_closing_block->link[k].gen); drc_load32();
+                        drc_iconst((uint32_t)(uintptr_t)&drc_dispatch_gen); drc_load32(); drc_b(0x47);
+                        drc_b(0x04); drc_b(0x40); drc_iconst(BR_Link1 + k); drc_b(0x0F); drc_b(0x0B);
+                    }
                     /* idx = *( *(u32*)ptr + offset ); tail-call idx */
                     drc_iconst(r->x); drc_load32();
                     drc_iconst(r->y); drc_b(0x6A); drc_load32();
@@ -1998,6 +2063,22 @@ static uint32_t drc_translate_and_compile(uint8_t* start, uint8_t* end) {
 
 static uint8_t* drc_closing_start = NULL;
 
+/* A new block has no function yet: making one takes 0.1 to 0.3 ms, and most code runs only a few
+ * times (Windows 95 made 70,000 while it started). Until a block has run drc_cold_runs() times its
+ * records are carried out one by one (drc_run_cold). Whoever jumps to it meanwhile comes to
+ * drc_cold_entry, which leads back to the core. */
+static BlockReturnDynRec drc_cold_entry(void) { return BR_Normal; }
+#define DRC_COLD (DRC_XSTART_TAG | (uint32_t)(uintptr_t)drc_cold_entry)
+EM_JS(int, drc_tune, (const char* name, int value), {
+    const t = Module.__drcTune, k = UTF8ToString(name);
+    return t && t[k] !== undefined ? t[k] : value;
+});
+static uint32_t drc_cold_runs(void) {
+    static int runs = -1;
+    if (runs < 0) runs = drc_tune("cold", 500);
+    return (uint32_t)runs;
+}
+
 static uint32_t drc_region_heat(uint32_t ip);
 static void drc_regions_forget(CacheBlockDynRec* block);
 
@@ -2024,7 +2105,7 @@ static void cache_block_closing(uint8_t* block_start,Bitu block_size) {
     b->drc.targets = NULL;
     for (const DRCIRRec* r = first; r < last && !b->drc.targets; r++)
         if (r->op == DRCIR_RETDISP && !drc_is_return(first, last)) b->drc.targets = drc_new_targets();
-    b->drc.fn = drc_translate_and_compile(block_start, block_start + len);
+    b->drc.fn = drc_cold_runs() ? DRC_COLD : drc_translate_and_compile(block_start, block_start + len);
     b->cache.xstart = (uint8_t*)(uintptr_t)b->drc.fn;
     b->drc.ir_len = (uint32_t)len;
     b->drc.ip = (uint32_t)SegPhys(cs) + reg_eip;
@@ -2042,6 +2123,146 @@ static BlockReturnDynRec WASM_RunCode(uint8_t* xstart) {
     return ((BlockFn)(uintptr_t)(v & 0x7FFFFFFFu))();
 }
 
+/* the block's function, now that it is worth it */
+static void drc_compile_cold(CacheBlockDynRec* b) {
+    if (b->drc.fn != DRC_COLD) return;
+    const double t0 = emscripten_get_now();
+    CacheBlockDynRec* const closing = drc_closing_block;
+    drc_closing_block = b;
+    b->drc.fn = drc_translate_and_compile(b->cache.start, b->cache.start + b->drc.ir_len);
+    drc_closing_block = closing;
+    if ((uint32_t)(uintptr_t)b->cache.xstart == DRC_COLD) {
+        b->cache.xstart = (uint8_t*)(uintptr_t)b->drc.fn;
+        DrcDispatchEnt& e = drc_dispatch_cache[drc_dispatch_hash(b->drc.ip)];
+        if (e.block == b) e.xstart = b->drc.fn;     /* (the core puts others right when it comes by) */
+    }
+    CPU_TranslateMs += emscripten_get_now() - t0;
+}
+
+static uint32_t drc_simple(uint32_t t, uint32_t a, uint32_t b, uint32_t was) {
+    switch (t) {
+        case t_ADDb: case t_ADDw: case t_ADDd: return a + b;
+        case t_SUBb: case t_SUBw: case t_SUBd: return a - b;
+        case t_ANDb: case t_ANDw: case t_ANDd: return a & b;
+        case t_ORb:  case t_ORw:  case t_ORd:  return a | b;
+        case t_XORb: case t_XORw: case t_XORd: return a ^ b;
+        case t_SHLb: case t_SHLw: case t_SHLd: return a << (b & 31);
+        case t_SHRb: case t_SHRw: case t_SHRd: return a >> (b & 31);
+        case t_SARd: return (uint32_t)((int32_t)a >> (b & 31));
+        case t_RORd: return (a >> (b & 31)) | (a << ((32 - (b & 31)) & 31));
+        case t_INCb: case t_INCw: case t_INCd: return a + 1;
+        case t_DECb: case t_DECw: case t_DECd: return a - 1;
+        case t_NEGb: case t_NEGw: case t_NEGd: return 0u - a;
+        default: return was;
+    }
+}
+
+/* Carry out a block's records, and those of the cold blocks it leads to. The same as the function
+ * drc_translate_and_compile() makes of them, which is where each is explained. */
+static BlockReturnDynRec drc_run_cold(CacheBlockDynRec* b) {
+    #define M8(ad)  (*(uint8_t*)(uintptr_t)(ad))
+    #define M16(ad) (*(uint16_t*)(uintptr_t)(ad))
+    #define M32(ad) (*(uint32_t*)(uintptr_t)(ad))
+    const uint32_t runs = drc_cold_runs();
+    CacheBlockDynRec* to; uint32_t xstart;
+again:
+    if (b->crossblock && b->drc.map_gen != drc_dispatch_gen) return BR_Normal;
+    if (GETFLAG(IF) && PIC_IRQCheck) return BR_Cycles;
+    if (!--b->drc.heat) drc_region_promote(b);
+    {
+    uint32_t L[8] = {0};
+    const DRCIRRec* const first = (const DRCIRRec*)b->cache.start;
+    const DRCIRRec* const last = first + b->drc.ir_len / sizeof(DRCIRRec);
+    for (const DRCIRRec* r = first; r < last; r++) {
+        switch (r->op) {
+        case DRCIR_MOVRR: L[r->a] = L[r->b]; break;
+        case DRCIR_MOVI:  L[r->a] = r->x; break;
+        case DRCIR_LOADW: L[r->a] = r->b ? M32(r->x) : M16(r->x); break;
+        case DRCIR_LOADB: L[r->a] = M8(r->x); break;
+        case DRCIR_STOREW: if (r->b) M32(r->x) = L[r->a]; else M16(r->x) = (uint16_t)L[r->a]; break;
+        case DRCIR_STOREB: M8(r->x) = (uint8_t)L[r->a]; break;
+        case DRCIR_EXT:
+            if (r->b) L[r->a] = r->c == 8 ? (uint32_t)(int32_t)(int8_t)L[r->a] : (uint32_t)(int32_t)(int16_t)L[r->a];
+            else L[r->a] &= r->c == 8 ? 0xFFu : 0xFFFFu;
+            break;
+        case DRCIR_ADDMEM: L[r->a] += M32(r->x); break;
+        case DRCIR_ADDI: L[r->a] += r->x; break;
+        case DRCIR_ANDI: L[r->a] &= r->x; break;
+        case DRCIR_BOOL: L[r->a] = L[r->a] != 0; break;
+        case DRCIR_SHRI: L[r->a] >>= r->b & 31; break;
+        case DRCIR_LEA2: L[r->a] += (L[r->b] << (r->c & 31)) + r->x; break;
+        case DRCIR_LEA1: L[r->a] = (L[r->a] << (r->c & 31)) + r->x; break;
+        case DRCIR_STOREI: M32(r->x) = r->y; break;
+        case DRCIR_ADDDIR: if (r->b) M32(r->x) += r->y; else M16(r->x) = (uint16_t)(M16(r->x) + r->y); break;
+        case DRCIR_SIMPLE: L[FC_RETOP] = drc_simple(r->x, L[FC_OP1], L[FC_OP2], L[FC_RETOP]); break;
+        case DRCIR_CALL: {
+            drc_fault_op = r->y;
+            const uintptr_t f = r->x;
+            typedef uint32_t U;
+            const U p = L[FC_OP1], q = L[FC_OP1 + 1], s = L[FC_OP1 + 2], t = L[FC_OP1 + 3];
+            if (r->c) switch (r->b) {
+                case 0: L[FC_RETOP] = ((U (*)(void))f)(); break;
+                case 1: L[FC_RETOP] = ((U (*)(U))f)(p); break;
+                case 2: L[FC_RETOP] = ((U (*)(U, U))f)(p, q); break;
+                case 3: L[FC_RETOP] = ((U (*)(U, U, U))f)(p, q, s); break;
+                default: L[FC_RETOP] = ((U (*)(U, U, U, U))f)(p, q, s, t); break;
+            } else switch (r->b) {
+                case 0: ((void (*)(void))f)(); break;
+                case 1: ((void (*)(U))f)(p); break;
+                case 2: ((void (*)(U, U))f)(p, q); break;
+                case 3: ((void (*)(U, U, U))f)(p, q, s); break;
+                default: ((void (*)(U, U, U, U))f)(p, q, s, t); break;
+            }
+            break;
+        }
+        case DRCIR_BR: {
+            const uint32_t v = r->c == 8 ? L[r->b] & 0xFFu : r->c == 16 ? L[r->b] & 0xFFFFu : L[r->b];
+            if (r->a == 0 ? !v : r->a == 2 ? (int32_t)v <= 0 : v != 0) r = (const DRCIRRec*)(uintptr_t)r->x - 1;
+            break;
+        }
+        case DRCIR_JMPPTR: {
+            if (drc_leaves_page(b, first, r)) {
+                const uint32_t k = drc_link_index(b, r->x);
+                if (b->link[k].gen != drc_dispatch_gen) return (BlockReturnDynRec)(BR_Link1 + k);
+            }
+            to = (CacheBlockDynRec*)(uintptr_t)M32(r->x);
+            xstart = (uint32_t)(uintptr_t)to->cache.xstart;
+            goto go_on;
+        }
+        case DRCIR_RETDISP: {
+            if (uint32_t* const seen = b->drc.targets) seen[1 + (seen[0]++ & (DRC_TARGETS - 1))] = reg_eip;
+            const uint32_t ip = (uint32_t)Segs.phys[cs] + reg_eip;
+            const DrcDispatchEnt& e = drc_dispatch_cache[drc_dispatch_hash(ip)];
+            if (e.ip != ip || e.gen != drc_dispatch_gen) return BR_Normal;
+            to = (CacheBlockDynRec*)e.block; xstart = e.xstart;
+            goto go_on;
+        }
+        case DRCIR_RET: return (BlockReturnDynRec)L[FC_RETOP];
+        default: return BR_Normal;
+        }
+    }
+    }
+    return BR_Normal;
+go_on:
+    if (xstart == DRC_COLD) {
+        if (to->drc.fn == DRC_COLD && to->drc.heat0 - to->drc.heat < runs) { b = to; goto again; }
+        return BR_Normal;       /* the core makes its function */
+    }
+    return xstart & 0x7FFFFFFFu ? WASM_RunCode((uint8_t*)(uintptr_t)xstart) : BR_Normal;
+    #undef M8
+    #undef M16
+    #undef M32
+}
+
+/* run a block, as the core does */
+static BlockReturnDynRec drc_run_block(CacheBlockDynRec* b) {
+    if ((uint32_t)(uintptr_t)b->cache.xstart == DRC_COLD) {
+        if (b->drc.heat0 - b->drc.heat < drc_cold_runs()) return drc_run_cold(b);
+        drc_compile_cold(b);
+    }
+    return WASM_RunCode(b->cache.xstart);
+}
+
 /* used by cache.h to compile the link stubs emitted with dyn_return() */
 static uint8_t* drc_compile_range(uint8_t* start, uint8_t* end) {
     return (uint8_t*)(uintptr_t)drc_translate_and_compile(start, end);
@@ -2055,7 +2276,7 @@ static void drc_release_block_code(CacheBlockDynRec* block) {
     block->drc.targets = NULL;
     uint32_t v = (uint32_t)(uintptr_t)block->cache.xstart;
     if ((v & DRC_XSTART_TAG) && (v & 0x7FFFFFFFu)) {
-        drc_wasm_release((int)(v & 0x7FFFFFFFu));
+        if (v != DRC_COLD) drc_wasm_release((int)(v & 0x7FFFFFFFu));
         block->cache.xstart = NULL;
     }
 }

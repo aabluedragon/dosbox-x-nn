@@ -905,6 +905,10 @@ void LOG::Exit() {
 void Null_Init(Section *sec);
 
 void LOG::operator() (char const* format, ...){
+	/* before anything is formatted: the Voodoo card has a message for every write to its texture memory */
+	if (d_type>=LOG_MAX) return;
+	if (d_severity < loggrp[d_type].min_severity) return;
+
 	const char *s_severity = "";
 	char buf[512];
 	va_list msg;
@@ -922,8 +926,6 @@ void LOG::operator() (char const* format, ...){
 	vsnprintf(buf,sizeof(buf)-1,format,msg);
 	va_end(msg);
 
-	if (d_type>=LOG_MAX) return;
-	if (d_severity < loggrp[d_type].min_severity) return;
 	DEBUG_ShowMsg("%10u%s %s:%s\n",static_cast<uint32_t>(cycle_count),s_severity,loggrp[d_type].front,buf);
 }
 

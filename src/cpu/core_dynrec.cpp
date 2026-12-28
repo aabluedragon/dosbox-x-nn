@@ -61,7 +61,11 @@ extern bool enable_fpu;
 #define CACHE_MAXSIZE	(4096*3)
 #define CACHE_TOTAL		(1024*1024*8)
 #endif
+#if defined(__EMSCRIPTEN__)
+#define CACHE_PAGES		(2048)	/* Windows 95 has code in more than 512 pages, and a page that has to go takes its blocks along */
+#else
 #define CACHE_PAGES		(512)
+#endif
 #define CACHE_BLOCKS	(128*1024)
 #define CACHE_ALIGN		(16)
 #define DYN_HASH_SHIFT	(4)
@@ -222,12 +226,49 @@ CacheBlockDynRec * LinkBlocks(BlockReturnDynRec ret) {
 		block=temp_handler->FindCacheBlock(temp_ip & 4095);
 		if (!block) return NULL;
 
+#if defined(__EMSCRIPTEN__)
+		// it can have a link that is out of date, because the addresses were mapped anew since
+		CacheBlockDynRec * const from=cache.block.running;
+		const Bitu k=ret==BR_Link2;
+		if (!from->page.handler) return block;	// (discarded while it ran)
+		if (from->link[k].to==block) {
+			from->link[k].gen=drc_dispatch_gen;
+			return block;
+		}
+		if (from->link[k].to!=&link_blocks[k]) from->Unlink(k);
+#endif
 		// found it, link the current block to
 		cache.block.running->LinkTo(ret==BR_Link2,block);
 		return block;
 	}
 	return NULL;
 }
+
+#if defined(__EMSCRIPTEN__)
+// Is the page at this address there? Asks without a trace: nothing is reported to the guest.
+static bool drc_page_present(PhysPt addr,PageHandler * &handler) {
+	const Bitu which=cpu.exception.which,error=cpu.exception.error;
+	const auto cr2=paging.cr2;
+	uint8_t value;
+	const bool present=!mem_readb_checked(addr,&value);
+	cpu.exception.which=which;cpu.exception.error=error;paging.cr2=cr2;
+	handler=get_tlb_readhandler(addr);
+	return present;
+}
+
+// A block that goes on in the next page: is that still the page it was made from? If not it is
+// discarded, and nullptr returned.
+static CacheBlockDynRec * drc_check_crossing(CacheBlockDynRec * block,PhysPt ip) {
+	if (!block->crossblock || block->drc.map_gen==drc_dispatch_gen) return block;
+	PageHandler * handler;
+	if (drc_page_present((ip&~(PhysPt)0xfff)+0x1000,handler) && handler==block->crossblock->page.handler) {
+		block->drc.map_gen=drc_dispatch_gen;
+		return block;
+	}
+	block->Clear();
+	return nullptr;
+}
+#endif
 
 /*
 	The core tries to find the block that should be executed next.
@@ -303,17 +344,23 @@ Bits CPU_Core_Dynrec_Run(void) {
 		CacheBlockDynRec * block=nullptr;
 #if defined(__EMSCRIPTEN__)
 		{
-			const DrcDispatchEnt &e = drc_dispatch_cache[drc_dispatch_hash(ip_point)];
+			DrcDispatchEnt &e = drc_dispatch_cache[drc_dispatch_hash(ip_point)];
 			if (e.gen == drc_dispatch_gen && e.ip == ip_point) {
 				emw_disp_hit++;
-				block = (CacheBlockDynRec*)e.block;
-				goto run_block;
+				block = drc_check_crossing((CacheBlockDynRec*)e.block, ip_point);
+				if (block) {
+					e.xstart = (uint32_t)(uintptr_t)block->cache.xstart;	// (it can have its function since)
+					goto run_block;
+				}
 			}
 			emw_disp_miss++;
 		}
 #endif
 		// see if the current page is present and contains code
 		if (GCC_UNLIKELY(MakeCodePage(ip_point,chandler))) {
+#if defined(__EMSCRIPTEN__)
+			if (cpu.exception.which==EXCEPTION_PF) throw GuestPageFaultException(paging.cr2,0,cpu.exception.error);
+#endif
 			// page not present, throw the exception
 			CPU_Exception(cpu.exception.which,cpu.exception.error);
 			continue;
@@ -327,6 +374,24 @@ Bits CPU_Core_Dynrec_Run(void) {
 
 		// find correct Dynamic Block to run
 		block=chandler->FindCacheBlock(ip_point&4095);
+#if defined(__EMSCRIPTEN__)
+		if (block) block=drc_check_crossing(block,ip_point);
+		if (!block) {
+			// A block that reached into a missing page would fault for instructions that may never run:
+			// end it before, and leave one that may be in both pages to the normal core.
+			drc_page_limit=0;
+			PageHandler * next;
+			if (paging.enabled && (ip_point&4095)>4096-32*15 && !drc_page_present((ip_point&~(PhysPt)0xfff)+0x1000,next)) {
+				drc_page_limit=4096-15;
+				if ((ip_point&4095)>drc_page_limit) {
+					CPU_CycleLeft+=CPU_Cycles;
+					CPU_Cycles=1;
+					dosbox_allow_nonrecursive_page_fault = true;
+					return CPU_Core_Normal_Run();
+				}
+			}
+		}
+#endif
 		if (!block) {
 			// no block found, thus translate the instruction stream
 			// unless the instruction is known to be modified
@@ -341,9 +406,8 @@ Bits CPU_Core_Dynrec_Run(void) {
 #endif
 				// translate up to 32 instructions
 #if defined(__EMSCRIPTEN__)
-				/* charge translation time to the same overhead bucket as
-				 * I/O delay so the cycle auto-tuner does not read a
-				 * translation wave (entering a new area compiles thousands
+				/* keep translation time apart so the cycle auto-tuner
+				 * does not read a translation wave (entering a new area compiles thousands
 				 * of blocks) as "the host cannot keep up" and slash the
 				 * guest's cycles - that was a 1M -> 430k collapse and a
 				 * 3-second dip to 23fps on level entry */
@@ -352,9 +416,10 @@ Bits CPU_Core_Dynrec_Run(void) {
 					block=drc_revive_block(chandler,ip_point);
 					if (!block) {
 						block=CreateCacheBlock(chandler,ip_point,32);
+						block->drc.map_gen=drc_dispatch_gen;
 						drc_block_made(chandler,block,ip_point);
 					}
-					CPU_IODelayRemoved += (cpu_cycles_count_t)((emscripten_get_now() - t0) * (double)CPU_CycleMax / 1000.0);
+					CPU_TranslateMs += emscripten_get_now() - t0;
 				}
 #else
 				block=CreateCacheBlock(chandler,ip_point,32);
@@ -387,7 +452,22 @@ run_block:
 		cache.block.running=nullptr;
 		// now we're ready to run the dynamic code block
 //		BlockReturnDynRec ret=((BlockReturnDynRec (*)(void))(block->cache.start))();
+#if defined(__EMSCRIPTEN__)
+		BlockReturnDynRec ret;
+		if (paging.enabled) {
+			// A missing page ends the generated code at once, wherever it is. The guest's handler then
+			// runs like any other code, not nested in here, which is what lets it switch tasks.
+			dosbox_allow_nonrecursive_page_fault = true;
+			try { ret=drc_run_block(block); }
+			catch (const GuestPageFaultException&) {
+				reg_eip+=drc_fault_op;		// back at the instruction that needs the page
+				if (!cpu.code.big) reg_eip&=0xffff;
+				throw;
+			}
+		} else ret=drc_run_block(block);
+#else
 		BlockReturnDynRec ret=core_dynrec.runcode(block->cache.xstart);
+#endif
 
         if (sizeof(CPU_Cycles) > 4) {
             // HACK: All dynrec cores for each processor assume CPU_Cycles is 32-bit wide.
@@ -456,7 +536,7 @@ run_block:
 			static uint32_t ops = 0;
 			if (!(++ops & 15)) {	// (one of 16: calling JavaScript takes longer than most of these instructions)
 				const PhysPt op_ip = SegPhys(cs)+reg_eip;
-				drc_note_op((int)mem_readb(op_ip), (int)mem_readb(op_ip+1), (int)mem_readb(op_ip+2));
+				if ((op_ip & 4095) < 4094) drc_note_op((int)mem_readb(op_ip), (int)mem_readb(op_ip+1), (int)mem_readb(op_ip+2));
 			}
 #endif
 			CPU_CycleLeft+=CPU_Cycles;
@@ -467,6 +547,9 @@ run_block:
 		case BR_Link1:
 		case BR_Link2:
 			block=LinkBlocks(ret);
+#if defined(__EMSCRIPTEN__)
+			if (block) block=drc_check_crossing(block,SegPhys(cs)+reg_eip);
+#endif
 			if (block) goto run_block;
 			break;
 

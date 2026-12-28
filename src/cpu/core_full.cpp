@@ -30,7 +30,6 @@
 #include "callback.h"
 
 extern bool do_lds_wraparound;
-extern bool ignore_opcode_63;
 
 #define CPU_OMIT_8086
 #define CPU_CORE CPU_ARCHTYPE_386
@@ -130,24 +129,12 @@ nextopcode:;
 		SaveIP();
 		continue;
 illegalopcode:
-#if C_DEBUG	
-		{
-			bool ignore=false;
-			Bitu len=(GetIP()-reg_eip);
-			LoadIP();
-			if (len>16) len=16;
-			char tempcode[16*2+1];char * writecode=tempcode;
-			if (ignore_opcode_63 && mem_readb(inst.cseip) == 0x63)
-				ignore = true;
-			for (;len>0;len--) {
-				sprintf(writecode,"%02X",mem_readb(inst.cseip++));
-				writecode+=2;
-			}
-			if (!ignore)
-				LOG(LOG_CPU,LOG_NORMAL)("Illegal/Unhandled opcode %s",tempcode);
-		}
-#endif
-		CPU_Exception(0x6,0);
+		/* What this core does not know (MMX, CMOV, SSE and more) the normal core may, and it raises the
+		 * exception if not. Windows 95 needs that with every core: a page fault inside a BIOS call or an
+		 * exception runs here until the page is there (PageFaultCore), and other programs run meanwhile. */
+		CPU_CycleLeft+=CPU_Cycles;
+		CPU_Cycles=1;
+		return CPU_Core_Normal_Run();
 	}
 	FillFlags();
 	return CBRET_NONE;

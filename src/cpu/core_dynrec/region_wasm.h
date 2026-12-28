@@ -51,10 +51,6 @@ static struct {
     uint32_t rare;         /* tell it which branches are hardly ever taken */
     uint32_t fpu;          /* floating point without its helpers (region_fpu_wasm.h) */
 } rgn_tune = { 4000, 16, 64, 3000, 3, 12, 2, 6, 1, 1, 1 };
-EM_JS(int, drc_tune, (const char* name, int value), {
-    const t = Module.__drcTune, k = UTF8ToString(name);
-    return t && t[k] !== undefined ? t[k] : value;
-});
 #define RGN_NEVER       0x40000000u
 
 /* the floating point unit when a region was made (region_fpu_wasm.h) */
@@ -183,6 +179,7 @@ static void rgn_init_classes(void) {
       F(dynrec_push_word), F(dynrec_push_dword), F(dynrec_pop_word), F(dynrec_pop_dword),
       F(dynrec_leave_word), F(dynrec_leave_dword),
       F(dynrec_pusha_word), F(dynrec_pusha_dword), F(dynrec_popa_word), F(dynrec_popa_dword),
+      F(dynrec_limit_direct), F(dynrec_limit_string), F(dynrec_code_segment),
       F(dynrec_lar), F(dynrec_lsl), F(CPU_VERR), F(CPU_VERW), F(CPU_ENTER),
       F(CPU_PUSHF), F(CPU_POPF), F(CPU_CLI), F(CPU_STI), F(CPU_READ_CRX), F(CPU_SMSW));
     C(RC_SEG, F(CPU_SetSegGeneral), F(CPU_PopSeg));
@@ -707,6 +704,7 @@ static int rgn_flag_after_call(uint32_t fn, const RgnConst& c, int in) {
         return (c.val[l] & 31u) ? s->type : in;
     }
     if (fn == (uint32_t)(uintptr_t)dynrec_cld || fn == (uint32_t)(uintptr_t)dynrec_std) return in;
+    if (fn == (uint32_t)(uintptr_t)dynrec_limit_direct || fn == (uint32_t)(uintptr_t)dynrec_limit_string) return in;
     const auto it = rgn_class.find(fn);
     if (rgn_fpu_no_call(fn)) return in;
     switch (it == rgn_class.end() ? (uint8_t)RC_ALL : it->second) {
@@ -1083,6 +1081,16 @@ static void rgn_stack(const DRCIRRec* r, unsigned width, bool is_push) {
 }
 
 /* a helper that is not emitted inline */
+/* can it find a page of the guest's missing, and throw? (The checked accesses say so instead.) */
+static bool drc_may_fault(uint32_t fn) {
+    bool w;
+    if (rgn_mem_width(fn, w)) return false;
+    rgn_init_classes();
+    const auto it = rgn_class.find(fn);
+    return it == rgn_class.end() || it->second >= RC_MEM;
+}
+
+static uint32_t rgn_cur_op = 0;        /* drc_op_start of the instruction */
 static void rgn_call_class(uint32_t fn, unsigned nargs, unsigned hasret, uint8_t cls) {
     uint32_t give = 0, take = 0; bool mem = false, all = false;
     if (cls == RC_MEM && rgn_paging) cls = RC_ALL;       /* an unchecked access can run the guest's page fault handler */
@@ -1095,7 +1103,11 @@ static void rgn_call_class(uint32_t fn, unsigned nargs, unsigned hasret, uint8_t
     case RC_MEM: give = take = 1u << SV_CYCLES; mem = true; break;
     default: give = take = RGN_STATE | (1u << SV_READDATA); mem = all = true; break;
     }
-    if (mem) { if (!rgn_eip_known) rgn_fail(5); rgn_store_eip(); }
+    if (mem) {
+        if (!rgn_eip_known) rgn_fail(5);
+        rgn_store_eip();
+        if (rgn_paging) drc_emit_op_start(rgn_cur_op);
+    }
     /* the read-data word is only ever a helper's argument here */
     if (give & (1u << SV_READDATA)) { drc_sv_used |= 1u << SV_READDATA; drc_iconst(drc_sv_addr(SV_READDATA)); rgn_lget(DRC_LOCAL_SV + SV_READDATA); drc_store32(); give &= ~(1u << SV_READDATA); }
     rgn_spill(give);
@@ -1229,6 +1241,7 @@ static bool rgn_fpu_no_call(uint32_t fn) {
 
 static int rgn_emit_call(const DRCIRRec* r, const DRCIRRec* end) {
     bool w;
+    rgn_cur_op = r->y;
     if (rgn_fpu_emit(r, end)) return 1;
     if (const unsigned width = rgn_mem_width(r->x, w)) return rgn_mem(r, end, width, w);
     if (const unsigned width = rgn_stack_width(r->x, w)) { rgn_stack(r, width, w); return 1; }
@@ -1253,6 +1266,16 @@ static int rgn_emit_call(const DRCIRRec* r, const DRCIRRec* end) {
             drc_b(0x05); drc_iconst(0); drc_b(0x0B);
         }
         drc_setl(FC_RETOP);
+        return 1;
+    }
+    if (drc_push_limit_check(r)) {
+        rgn_rare(); rgn_open(0x04, LK_TMP);
+        const unsigned read = rgn_rd_width;
+        rgn_call_class(r->x, r->b, r->c, RC_ALL);
+        rgn_rd_width = std::max(read, rgn_rd_width);
+        drc_b(0x05); drc_iconst(0); drc_setl(FC_RETOP);
+        rgn_end();
+        drc_cv_known[FC_RETOP] = false;
         return 1;
     }
     const auto it = rgn_class.find(r->x);
@@ -1508,7 +1531,8 @@ static void rgn_emit_node(int i) {
     }
     case RT_JMP:
         if (n.succ[0] >= 0) { rgn_flush_consts(); rgn_acts.push_back(RgnAct{ RA_GOTO, i, n.succ[0] }); break; }
-        drc_iconst(n.last->x); rgn_lset(RL_LINK);
+        /* bit 0: it leads into another page, so the link may be out of date */
+        drc_iconst(n.last->x | (drc_leaves_page(b, rgn_ir(b), n.last) ? 1u : 0u)); rgn_lset(RL_LINK);
         drc_iconst((uint32_t)(uintptr_t)b); rgn_lset(RL_RUN);
         rgn_set_eip(); rgn_fpu_describe();
         rgn_br(0x0C, LK_LINK);
@@ -1581,7 +1605,16 @@ static void rgn_emit_body(void) {
     rgn_end();                                        /* a jump to a block outside */
     rgn_spill(RGN_STATE); rgn_store_eip(); rgn_fpu_write_back();
     drc_iconst((uint32_t)(uintptr_t)&cache.block.running); rgn_lget(RL_RUN); drc_store32();
-    rgn_lget(RL_LINK); drc_load32();
+    rgn_lget(RL_LINK); drc_iconst(1); drc_b(0x71);
+    drc_b(0x04); drc_b(0x40);
+    rgn_lget(RL_LINK); drc_iconst(1); drc_b(0x6B); drc_teel(DRC_LOCAL_SCRATCH);
+    rgn_load(0x28, 2, (uint32_t)(offsetof(CacheBlockDynRec, link[0].gen) - offsetof(CacheBlockDynRec, link[0].to)));
+    drc_iconst((uint32_t)(uintptr_t)&drc_dispatch_gen); drc_load32(); drc_b(0x47);
+    drc_b(0x04); drc_b(0x40);
+    drc_getl(DRC_LOCAL_SCRATCH); rgn_lget(RL_RUN); drc_b(0x6B); drc_iconst((uint32_t)offsetof(CacheBlockDynRec, link[0].to)); drc_b(0x47);
+    drc_iconst(BR_Link1); drc_b(0x6A); drc_b(0x0F);
+    drc_b(0x0B); drc_b(0x0B);
+    rgn_lget(RL_LINK); drc_iconst(0xFFFFFFFEu); drc_b(0x71); drc_load32();
     rgn_load(0x28, 2, (uint32_t)offsetof(CacheBlockDynRec, cache.xstart));
     drc_iconst(0x7FFFFFFF); drc_b(0x71);
     drc_teel(DRC_LOCAL_SCRATCH); drc_b(0x45);
@@ -1902,6 +1935,7 @@ static DrcRegion* rgn_make(CacheBlockDynRec* seed, uint32_t eip, const RgnFpuEnt
     rgn_cs = (uint32_t)Segs.phys[cs];
     rgn_pages.clear();
     if (rgn_paging && !rgn_on_page(seed, rgn_cs + eip)) return NULL;
+    drc_compile_cold(seed);        /* its own function is where the region leads when it does not fit */
     rgn_segs_dyn = true;           /* while blocks are gathered no base is taken for constant */
     rgn_ctxs.push_back(RgnCtx{ 0, 0, 0, 0 });
     const uint32_t cold = rgn_runs(seed) / rgn_tune.cold_div;
@@ -2037,5 +2071,5 @@ static void drc_region_promote(CacheBlockDynRec* b) {
     else if (!b->drc.own) rgn_make(b, reg_eip, rgn_fpu_look(b));
     const double took = emscripten_get_now() - t0;
     spent += took;
-    CPU_IODelayRemoved += (cpu_cycles_count_t)(took * (double)CPU_CycleMax / 1000.0);   /* as for blocks */
+    CPU_TranslateMs += took;        /* as for blocks */
 }

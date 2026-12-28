@@ -52,16 +52,19 @@ made up instead of 20 (`increaseticks()` in `src/dosbox.cpp`), since a page's wo
 
 ## The recompiling core
 
-Two stages, both of which write WebAssembly modules at run time:
+Three stages; the last two write WebAssembly modules at run time:
 
-1. **Blocks** (`risc_wasm.h`): every basic block of the guest is a function of its own. Quick to make; the guest's
-   registers live in memory and every jump goes from module to module.
-2. **Regions** (`region_wasm.h`): a block that has run 4,000 times is compiled again together with the blocks it leads
+1. **Cold blocks** (`drc_run_cold()` in `risc_wasm.h`): a basic block of the guest is decoded into records, and C++ carries
+   the records out one by one. Slow, but a module costs the browser about 0.2 ms, and most blocks of a big program run a
+   few times only (Windows 95 made 98,000 modules while it started, now under 9,000).
+2. **Blocks** (`risc_wasm.h`): after 500 runs the block becomes a function of its own. The guest's registers live in memory
+   and every jump goes from module to module.
+3. **Regions** (`region_wasm.h`): a block that has run 4,000 times is compiled again together with the blocks it leads
    to, as one function: jumps between them are real branches, called routines are taken in, and registers, flags and the
    cycle counter are locals. The entry checks what the region takes for constant. Only its first block's address leads
    in, every block keeps its own function, and a region goes out of use as soon as one of its blocks changes.
 
-The guest must not be able to tell the stages apart: the same cycle checks, order of memory accesses and state at every
+The guest must not be able to tell the stages apart, nor from the interpreter: the same cycle checks, order of memory accesses and state at every
 exit. When adding a helper that generated code calls, give it a class in `rgn_init_classes()` (what it reads and changes);
 a block that calls an unknown helper stays out of regions. Helpers that read the guest's registers only on a rare path
 (FPU exceptions record their operand's address) need them written back there.
@@ -80,14 +83,42 @@ a block that calls an unknown helper stays out of regions. Helpers that read the
   Tyrian 86,000 times for `xlat` (both translated since). What is left is rare (`bsf`, `bswap`, `lss`, `rep cmps`).
 - Writes to mode 13h and Mode X go to video memory directly (`VGA_QuickWriteB` and so on, `vga_memory.cpp`) instead of
   through two function tables.
-- With paging on (Windows 95) the core stands aside for the interpreter, as on every platform. Its speed depends on where
-  the linker puts the page tables that every memory access looks up: `paging` is kept on a page boundary (`paging.cpp`),
-  since new tables elsewhere had moved it and cost Windows 95 10 to 15%. Measure a Windows 95 game too after a change.
+- The page tables that every memory access looks up (`paging`) are kept on a page boundary (`paging.cpp`): new tables
+  elsewhere had moved them and cost Windows 95 10 to 15%. Measure a Windows 95 game too after a change.
+- The time spent on translating is left out when the cycles are guessed (`CPU_TranslateMs`, `increaseticks()`): it says
+  nothing about how fast the code runs, and Windows starting a program fell to a tenth of its speed.
 - The display's status port (3BAh/3DAh) takes 300 ns to read; other VGA ports take none (`iohandler.cpp`). Without that a
   wait for retrace makes hundreds of thousands of reads an emulated millisecond, and the machine falls behind.
 
-For comparisons, set on the worker's `Module`: `__drcNoRegions = 1` (blocks only), `__drcTune = {heat: …, rare: 0, …}` (the
-limits in `rgn_tune`); `__drcRegions` has the statistics.
+For comparisons, set on the worker's `Module`: `__drcNoRegions = 1` (no regions), `__drcTune = {heat: …, rare: 0, …}` (the
+limits in `rgn_tune`; `cold` is the number of runs before a block is compiled, 0 for at once); `__drcRegions` has the
+statistics.
+
+### Windows 95 and other guests with paging
+
+On other platforms this core leaves guest systems to the interpreter; here it runs them (`use dynamic core with paging on =
+auto`, `CPU_UseDynamicCoreWithPaging()`; `false` gives the interpreter back). What that takes:
+
+- **A missing page ends the generated code at once**: `GuestPageFaultException` goes through the WebAssembly frames up to
+  `Normal_Loop()`, which starts the guest's handler like any other code, so that it may switch tasks. The instruction has to
+  start again as if nothing had happened: `drc_fault_op` says where in the block it is, and helpers for string and stack
+  instructions put registers back (`DRC_STRING_BEGIN`, `DRC_STACK_BEGIN`). A helper that can fault belongs in
+  `drc_may_fault()`.
+- **Blocks and links outlive a change of the mapping.** `drc_dispatch_gen` is a number for the present mapping (one for user
+  and one for kernel mode, new after every change). A link into another page, and a block that goes on in the next page,
+  are good for the number they were made with, else they are looked up again.
+- **A page with code can be mapped at several addresses.** Once a page has code, no address may write to it directly
+  (`PAGING_UnlinkPhysPage()`), or old code would go on running.
+- **Segment limits**: Windows reads beyond the end of a segment on purpose and expects the fault. Generated code compares
+  with the limit and leaves the instruction to the interpreter when it may be exceeded (`dynrec_limit_direct` and so on),
+  only with paging on: DOS programs do without the check.
+- **ROM with translated code stays ROM** (`IsROM()` in `cache.h`): the BIOS clears a text screen beyond the end of the video
+  memory, into the video BIOS.
+- **A page missing inside a BIOS callback** still runs the guest's handler nested, one instruction at a time with the full
+  core, and other programs may run meanwhile. That core knows no MMX, CMOV or SSE: it hands what it does not know to the
+  normal core.
+- **The cycle guess slows down when the machine is far behind twice in a row** (`far_behind` in `increaseticks()`): it used
+  to take that for a disturbance from outside. A game that went from its menu to a 3D card stayed at 3% speed.
 
 Measured in Chrome 159 on a desktop PC, December 2026, with `cycles=max`, before regions and after:
 
@@ -98,7 +129,6 @@ Measured in Chrome 159 on a desktop PC, December 2026, with `cycles=max`, before
 | Duke Nukem 3D shareware, in play | 289-328 MIPS | 760-930 |
 | Doom shareware, in play | 377 MIPS | 917 |
 | Wacky Wheels, menu | 97% of real time | 100%, frames evenly spaced |
-| Necrodome shareware (Windows 95) | 82-103 MIPS | the same |
 
 And after floating point in regions, bit tests, `xlat` and the direct writes to video memory, on the same PC under load:
 
@@ -106,7 +136,15 @@ And after floating point in regions, bit tests, `xlat` and the direct writes to 
 |------|--------|-------|
 | Quake shareware, `timedemo demo1` | 45 frames/s, 22.0 s | 82 frames/s, 12.6 s |
 | Doom shareware, `-timedemo demo3` | 186 frames/s | 227 frames/s |
-| Necrodome shareware (Windows 95) | 92 MIPS | 91 MIPS |
+
+And Windows 95 on this core instead of the interpreter, both with NukemNet's settings, three runs each in turn:
+
+| Game | Interpreter | This core |
+|------|--------|-------|
+| Necrodome shareware, in a match at 640x480 | 9-32 pictures/s; two of three runs never got past the broken text screen before it | 69-70 (the display's rate) |
+| Doom shareware, `-timedemo demo3` (cold blocks and the cycle guess help DOS games too) | 212-224 frames/s | 247-267 frames/s |
+
+The MIPS that the page counts mean nothing for Windows 95 on this core: compare pictures, and what is on the screen when.
 
 ### Checking the core
 

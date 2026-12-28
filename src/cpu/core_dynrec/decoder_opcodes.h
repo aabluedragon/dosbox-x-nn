@@ -53,6 +53,12 @@ static void dyn_dop_ebgb(DualOps op) {
 static void dyn_dop_ebgb_mov(void) {
 	dyn_get_modrm();
 	if (decode.modrm.mod<3) {
+#if defined(__EMSCRIPTEN__)
+		if (paging.enabled && cpu.pmode && !cpu.code.big && !decode.modrm.mod && decode.modrm.rm==5) {
+			gen_call_function_I(dynrec_code_segment,decode.seg_prefix_used ? decode.seg_prefix : DRC_SEG_DS);
+			dyn_check_exception(FC_RETOP);
+		}
+#endif
 		dyn_fill_ea(FC_ADDR);
 		MOV_REG_BYTE_TO_HOST_REG_LOW(FC_TMP_BA1,decode.modrm.reg&3,((decode.modrm.reg>>2)&1));
 		dyn_write_byte(FC_ADDR,FC_TMP_BA1);
@@ -315,7 +321,37 @@ static void dyn_sop_word(SingleOps op,uint8_t reg) {
 }
 
 
+#if defined(__EMSCRIPTEN__)
+/* see dynrec_limit_direct */
+static void dyn_check_limit_direct(uint32_t offset,uint32_t size) {
+	if (!paging.enabled || !do_seg_limits) return;
+	const uint32_t seg=decode.seg_prefix_used ? decode.seg_prefix : DRC_SEG_DS;
+	gen_call_function_III(dynrec_limit_direct,seg,offset,size);
+	DRCIRRec * r=(DRCIRRec *)cache.pos-1;
+	r->a=(uint8_t)seg;
+	r->z=offset+size-1<offset ? 0xffffffffu : offset+size-1;
+	dyn_check_exception(FC_RETOP);
+}
+static void dyn_check_limit_string(StringOps op) {
+	if (!paging.enabled || !do_seg_limits) return;
+	const uint32_t es_=DRC_SEG_ES;
+	uint32_t src=decode.seg_prefix_used ? decode.seg_prefix : DRC_SEG_DS,dst=es_,uses,size;
+	switch (op) {
+		case STR_MOVSB:case STR_MOVSW:case STR_MOVSD: uses=0xc0;size=op-STR_MOVSB;break;
+		case STR_LODSB:case STR_LODSW:case STR_LODSD: uses=0x40;size=op-STR_LODSB;dst=src;break;
+		case STR_STOSB:case STR_STOSW:case STR_STOSD: uses=0x80;size=op-STR_STOSB;src=dst;break;
+		default: return;
+	}
+	gen_call_function_I(dynrec_limit_string,src|(dst<<3)|uses|(size<<8)|(decode.rep?0x400u:0u)|(decode.big_addr?0x800u:0u));
+	((DRCIRRec *)cache.pos-1)->a=(uint8_t)(src|(dst<<3));
+	dyn_check_exception(FC_RETOP);
+}
+#else
+static INLINE void dyn_check_limit_direct(uint32_t,uint32_t) {}
+#endif
+
 static void dyn_mov_byte_al_direct(uint32_t imm) {
+	dyn_check_limit_direct(imm,1);
 	MOV_SEG_PHYS_TO_HOST_REG(FC_ADDR,(decode.seg_prefix_used ? decode.seg_prefix : DRC_SEG_DS));
 	gen_add_imm(FC_ADDR,imm);
 	dyn_read_byte(FC_ADDR,FC_TMP_BA1);
@@ -323,6 +359,7 @@ static void dyn_mov_byte_al_direct(uint32_t imm) {
 }
 
 static void dyn_mov_byte_ax_direct(uint32_t imm) {
+	dyn_check_limit_direct(imm,decode.big_op?4:2);
 	MOV_SEG_PHYS_TO_HOST_REG(FC_ADDR,(decode.seg_prefix_used ? decode.seg_prefix : DRC_SEG_DS));
 	gen_add_imm(FC_ADDR,imm);
 	dyn_read_word(FC_ADDR,FC_OP1,decode.big_op);
@@ -330,6 +367,17 @@ static void dyn_mov_byte_ax_direct(uint32_t imm) {
 }
 
 static void dyn_mov_byte_direct_al() {
+#if defined(__EMSCRIPTEN__)
+	if (paging.enabled && do_seg_limits) {
+		const uint32_t imm=decode.big_addr ? decode_fetchd() : decode_fetchw();
+		dyn_check_limit_direct(imm,1);
+		MOV_SEG_PHYS_TO_HOST_REG(FC_ADDR,(decode.seg_prefix_used ? decode.seg_prefix : DRC_SEG_DS));
+		gen_add_imm(FC_ADDR,imm);
+		MOV_REG_BYTE_TO_HOST_REG_LOW(FC_TMP_BA1,DRC_REG_EAX,0);
+		dyn_write_byte(FC_ADDR,FC_TMP_BA1);
+		return;
+	}
+#endif
 	MOV_SEG_PHYS_TO_HOST_REG(FC_ADDR,(decode.seg_prefix_used ? decode.seg_prefix : DRC_SEG_DS));
 	if (decode.big_addr) {
 		Bitu val;
@@ -346,6 +394,7 @@ static void dyn_mov_byte_direct_al() {
 }
 
 static void dyn_mov_byte_direct_ax(uint32_t imm) {
+	dyn_check_limit_direct(imm,decode.big_op?4:2);
 	MOV_SEG_PHYS_TO_HOST_REG(FC_ADDR,(decode.seg_prefix_used ? decode.seg_prefix : DRC_SEG_DS));
 	gen_add_imm(FC_ADDR,imm);
 	MOV_REG_WORD_TO_HOST_REG(FC_OP1,DRC_REG_EAX,decode.big_op);
@@ -1258,15 +1307,15 @@ static bool dyn_bit_ev_gv(uint32_t which) {
 static void dyn_larlsl(bool is_lar) {
 	dyn_get_modrm();
 	AcquireFlags(FMASK_TEST);
-	/* stage the current destination; the helper changes it only on success */
-	MOV_REG_WORD_TO_HOST_REG(FC_OP2,decode.modrm.reg,decode.big_op);
-	gen_mov_word_from_reg(FC_OP2,&core_dynrec.readdata,true);
 	if (decode.modrm.mod<3) {
 		dyn_fill_ea(FC_ADDR);
 		dyn_read_word(FC_ADDR,FC_OP1,false);
 	} else {
 		MOV_REG_WORD16_TO_HOST_REG(FC_OP1,decode.modrm.rm);
 	}
+	/* stage the current destination (reading the operand used that place too); the helper changes it only on success */
+	MOV_REG_WORD_TO_HOST_REG(FC_OP2,decode.modrm.reg,decode.big_op);
+	gen_mov_word_from_reg(FC_OP2,&core_dynrec.readdata,true);
 	if (is_lar) gen_call_function_raw(dynrec_lar);
 	else gen_call_function_raw(dynrec_lsl);
 	gen_mov_word_to_reg(FC_OP2,&core_dynrec.readdata,true);
@@ -1410,6 +1459,9 @@ static void dyn_interrupt(uint8_t num) {
 
 
 static void dyn_string(StringOps op) {
+#if defined(__EMSCRIPTEN__)
+	dyn_check_limit_string(op);
+#endif
 	if (decode.rep) MOV_REG_WORD_TO_HOST_REG(FC_OP1,DRC_REG_ECX,decode.big_addr);
 	else gen_mov_dword_to_reg_imm(FC_OP1,1);
 	gen_mov_word_to_reg(FC_OP2,&cpu.direction,true);
@@ -1541,16 +1593,30 @@ static void dyn_enter(void) {
 	gen_call_function_III(CPU_ENTER,decode.big_op,bytes,level);
 }
 
+/* These use the stack more than once: when a page is missing, the stack pointer
+ * goes back to where it was and the instruction starts again. */
+#if defined(__EMSCRIPTEN__)
+#define DRC_STACK_BEGIN const uint32_t esp_before=reg_esp; try {
+#define DRC_STACK_END } catch (const GuestPageFaultException&) { reg_esp=esp_before; throw; }
+#else
+#define DRC_STACK_BEGIN
+#define DRC_STACK_END
+#endif
+
 static void dynrec_leave_word(void) {
+	DRC_STACK_BEGIN
 	reg_esp&=cpu.stack.notmask;
 	reg_esp|=(reg_ebp&cpu.stack.mask);
 	reg_bp=CPU_Pop16();
+	DRC_STACK_END
 }
 
 static void dynrec_leave_dword(void) {
+	DRC_STACK_BEGIN
 	reg_esp&=cpu.stack.notmask;
 	reg_esp|=(reg_ebp&cpu.stack.mask);
 	reg_ebp=CPU_Pop32();
+	DRC_STACK_END
 }
 
 static void dyn_leave(void) {
@@ -1560,25 +1626,33 @@ static void dyn_leave(void) {
 
 
 static void dynrec_pusha_word(void) {
+	DRC_STACK_BEGIN
 	uint16_t old_sp=reg_sp;
 	CPU_Push16(reg_ax);CPU_Push16(reg_cx);CPU_Push16(reg_dx);CPU_Push16(reg_bx);
 	CPU_Push16(old_sp);CPU_Push16(reg_bp);CPU_Push16(reg_si);CPU_Push16(reg_di);
+	DRC_STACK_END
 }
 
 static void dynrec_pusha_dword(void) {
+	DRC_STACK_BEGIN
 	uint32_t tmpesp = reg_esp;
 	CPU_Push32(reg_eax);CPU_Push32(reg_ecx);CPU_Push32(reg_edx);CPU_Push32(reg_ebx);
 	CPU_Push32(tmpesp);CPU_Push32(reg_ebp);CPU_Push32(reg_esi);CPU_Push32(reg_edi);
+	DRC_STACK_END
 }
 
 static void dynrec_popa_word(void) {
+	DRC_STACK_BEGIN
 	reg_di=CPU_Pop16();reg_si=CPU_Pop16();
 	reg_bp=CPU_Pop16();CPU_Pop16();		//Don't save SP
 	reg_bx=CPU_Pop16();reg_dx=CPU_Pop16();
 	reg_cx=CPU_Pop16();reg_ax=CPU_Pop16();
+	DRC_STACK_END
 }
 
 static void dynrec_popa_dword(void) {
+	DRC_STACK_BEGIN
 	reg_edi=CPU_Pop32();reg_esi=CPU_Pop32();reg_ebp=CPU_Pop32();CPU_Pop32();	//Don't save ESP
 	reg_ebx=CPU_Pop32();reg_edx=CPU_Pop32();reg_ecx=CPU_Pop32();reg_eax=CPU_Pop32();
+	DRC_STACK_END
 }

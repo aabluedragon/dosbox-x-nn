@@ -570,6 +570,5 @@ l_M_Ed:
 		break;
 		}
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("LOAD:Unhandled code %d opcode %lx",inst.code.load,(unsigned long)inst.entry);
 		goto illegalopcode;
 }
