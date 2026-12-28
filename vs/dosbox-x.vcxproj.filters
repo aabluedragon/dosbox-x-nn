@@ -1950,6 +1950,9 @@
     <ClInclude Include="..\src\hardware\voodoo_opengl.h">
       <Filter>Sources\hardware</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\hardware\voodoo_raster.h">
+      <Filter>Sources\hardware</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\hardware\voodoo_types.h">
       <Filter>Sources\hardware</Filter>
     </ClInclude>

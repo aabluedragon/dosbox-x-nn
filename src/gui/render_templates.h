@@ -75,6 +75,16 @@
 #  define redShift      8
 #  define greenShift    16
 #  define blueShift     24
+# elif defined(EMSCRIPTEN) /* SDL's surface for a canvas has red in the low byte */
+#  define redMask       0x0000ff
+#  define greenMask     0x00ff00
+#  define blueMask      0xff0000
+#  define redBits       8
+#  define greenBits     8
+#  define blueBits      8
+#  define redShift      0
+#  define greenShift    8
+#  define blueShift     16
 # else
 #  define redMask       0xff0000
 #  define greenMask     0x00ff00
@@ -121,6 +131,8 @@
 #elif DBPP == 32 // xRRRrrGGGggBBBbb -> RRRrrRRRGGGggGGGBBBbbBBB
 # if SDL_BYTEORDER == SDL_LIL_ENDIAN && defined(MACOSX) && !defined(C_SDL2) /* Mac OS X Intel builds use a weird RGBA order (alpha in the low 8 bits) */
 #  define PMAKE(_VAL)  (((_VAL&(31u<<10u))<<1u)|((_VAL&(31u<<5u))<<14u)|((_VAL&31u)<<27u))
+# elif defined(EMSCRIPTEN) /* red in the low byte */
+#  define PMAKE(_VAL)  (((_VAL>>7u)&0xF8u)|((_VAL>>12u)&7u)|((_VAL&(31u<<5u))<<6u)|((_VAL&(7u<<7u))<<1u)|((_VAL&31u)<<19u)|((_VAL&(7u<<2u))<<14u))
 # else
 #  define PMAKE(_VAL)  (((_VAL&(31u<<10u))<<9u)|((_VAL&(31u<<5u))<<6u)|((_VAL&31u)<<3u)|((_VAL&(7<<12))<<4)|((_VAL&(7<<7))<<1)|((_VAL&(7<<2))>>2))
 # endif
@@ -146,6 +158,8 @@
 #elif DBPP == 32 // RRRrrGGggggBBBbb -> RRRrrRRRGGggggGGBBBbbBBB
 # if SDL_BYTEORDER == SDL_LIL_ENDIAN && defined(MACOSX) && !defined(C_SDL2) /* Mac OS X Intel builds use a weird RGBA order (alpha in the low 8 bits) */
 #  define PMAKE(_VAL)  (((_VAL&(31u<<11u))<<0u)|((_VAL&(63u<<5u))<<13u)|((_VAL&31u)<<27u))
+# elif defined(EMSCRIPTEN) /* red in the low byte */
+#  define PMAKE(_VAL)  (((_VAL>>8u)&0xF8u)|((_VAL>>13u)&7u)|((_VAL&(63u<<5u))<<5u)|((_VAL&(3u<<9u))>>1u)|((_VAL&31u)<<19u)|((_VAL&(7u<<2u))<<14u))
 # else
 #  define PMAKE(_VAL)  (((_VAL&(31<<11))<<8)|((_VAL&(63<<5))<<5)|((_VAL&0xE01F)<<3)|((_VAL&(3<<9))>>1)|((_VAL&(7<<2))>>2))
 # endif

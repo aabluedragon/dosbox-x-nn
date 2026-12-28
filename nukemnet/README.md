@@ -774,6 +774,33 @@ joined mid-game at cycles=max: 0 desyncs.
 Not tested yet: macOS builds, a game with Gravis or MIDI sound, CD images (`IMGMOUNT` files are not in the file list),
 more than three computers.
 
+## The 3dfx card
+
+`voodoo_card=software` draws every pixel on the CPU, on the emulator's own thread. Two parts of
+`src/hardware/` make that affordable; both give exactly the bits of the original code.
+
+- **Triangles** (`voodoo_raster.h`): for each combination of the card's registers a `raster_plan` says which units
+  matter. A scanline is drawn in passes over pieces of 256 pixels (depth, texture coordinates, texels, colours, tests,
+  combine, fog, blending, output), each on the pixels that are still to be drawn. The passes use WebAssembly SIMD, or
+  SSE4.1 when the processor has it (GCC and Clang on x86). Combinations a plan refuses (stipple, alpha planes and a few
+  rare selections) and other compilers use `raster_generic()`, which is unchanged.
+- **Direct writes** (`lfb_w()`): plain 16-bit writes to the front or back buffer take a short path; everything else goes
+  to `lfb_w_any()`, the original.
+
+`python3 tests/voodoo_raster_tests.py` draws random triangles and direct writes with random registers both ways,
+natively and in WebAssembly (when emsdk's environment is set), and compares every byte of the card's memory. Run it after
+changing either. `VOODOO_SETTINGS=60000` runs longer.
+
+Measured on recordings of the card's writes, processor time for the same pictures: WipEout XL's menus 13.0 s before, 3.6
+s now; Take No Prisoners (light maps, blending, bilinear filtering) 19.3 s before, 5.5 s now. In Chrome, Take No
+Prisoners' first level went from 13.5 to about 28 pictures a second.
+
+While the card shows its picture the VGA's hidden lines are no longer decoded (`VGA_SkipDecode()`).
+
+**Colours in the browser**: SDL's canvas surface has red in the low byte. 256-colour modes follow it through the palette;
+the 15, 16, 24 and 32-bit modes and the 3dfx card convert their pixels for it (`EMSCRIPTEN` in `render_templates.h` and
+`VGA_Draw_LineToCanvasOrder()` in `vga_draw.cpp`). A new way to put guest pixels on the screen has to do the same.
+
 ## Publishing a release
 
 1. Change the source, then pin its commit, archive checksum and `RELEASE` in `nukemnet/linux/build.sh`

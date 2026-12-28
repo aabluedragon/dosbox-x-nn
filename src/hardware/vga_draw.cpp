@@ -1012,9 +1012,23 @@ static uint8_t * VGA_Draw_Linear_Line_24_to_32_HWMouse_Base(Bitu vidstart, Bitu 
     }
 }
 
+#if defined(EMSCRIPTEN)
+/* A line of guest pixels (blue in the low byte) for SDL's canvas surface, which has red there. */
+static uint8_t * VGA_Draw_LineToCanvasOrder(const uint8_t *line) {
+    for (Bitu i=0;i < vga.draw.width;i++) {
+        const uint32_t x = ((const uint32_t*)line)[i];
+        ((uint32_t*)TempLine)[i] = (x & 0xFF00FF00u) | ((x >> 16u) & 0xFFu) | ((x & 0xFFu) << 16u);
+    }
+    return TempLine;
+}
+#endif
+
 /* VGA_Draw_Linear_Line_24_to_32_HWMouse plus the S3 Streams Processor secondary stream when it holds RGB data */
 static uint8_t * VGA_Draw_Linear_Line_24_to_32_HWMouse(Bitu vidstart, Bitu line) {
     uint8_t *ret = VGA_Draw_Linear_Line_24_to_32_HWMouse_Base(vidstart, line);
+#if defined(EMSCRIPTEN)
+    ret = VGA_Draw_LineToCanvasOrder(ret);
+#endif
     if (S3SSdraw.draw && S3_SecondaryStreamIsRGB()) {
         if (ret != TempLine) {
             memcpy(TempLine, ret, vga.draw.width*4);
@@ -2184,6 +2198,9 @@ static uint8_t * VGA_Draw_LIN32_Line_HWMouse_Base(Bitu vidstart, Bitu /*line*/) 
 /* VGA_Draw_LIN32_Line_HWMouse plus the S3 Streams Processor secondary stream when it holds RGB data */
 static uint8_t * VGA_Draw_LIN32_Line_HWMouse(Bitu vidstart, Bitu line) {
     uint8_t *ret = VGA_Draw_LIN32_Line_HWMouse_Base(vidstart, line);
+#if defined(EMSCRIPTEN)
+    ret = VGA_Draw_LineToCanvasOrder(ret);
+#endif
     if (S3SSdraw.draw && S3_SecondaryStreamIsRGB()) {
         if (ret != TempLine) {
             memcpy(TempLine, ret, vga.draw.width*4);
@@ -3943,7 +3960,10 @@ static uint32_t nn_shown_start = 0xFFFFFFFFu;
  * screen is hidden: decoding the scanlines from video memory would only cost time (Duke Nukem 3D at 800x600: about
  * 8% of a replay). The decoders change no state of the emulated machine. */
 extern bool streamnet_rollback_resim, cluster_seat_copy, remoteplay_screen_hidden;
-static inline bool VGA_SkipDecode(void) { return GCC_UNLIKELY(streamnet_rollback_resim || (cluster_seat_copy && remoteplay_screen_hidden)); }
+static inline bool VGA_SkipDecode(void) {
+    /* vga_override: a 3D card shows its own picture. Lines drawn on demand still come here then, for a renderer that takes none. */
+    return GCC_UNLIKELY(streamnet_rollback_resim || (cluster_seat_copy && remoteplay_screen_hidden) || vga.draw.vga_override);
+}
 
 static void VGA_DrawSingleLine(Bitu /*blah*/) {
     unsigned int lines = 0;
@@ -7736,9 +7756,13 @@ void VGA_ActivateHardwareCursor(void) {
 				VGA_DrawLine=VGA_Draw_Xlat32_Linear_Line;
 				break;
 			case M_LIN24:
+#if defined(EMSCRIPTEN) /* its colors are put in the canvas's order there */
+				VGA_DrawLine=VGA_Draw_Linear_Line_24_to_32_HWMouse;
+#else
 				VGA_DrawLine=VGA_Draw_Linear_Line_24_to_32;
+#endif
 				break;
-#if SDL_BYTEORDER == SDL_LIL_ENDIAN && defined(MACOSX) && !defined(C_SDL2) /* Mac OS X Intel builds use a weird RGBA order (alpha in the low 8 bits) */
+#if defined(EMSCRIPTEN) || (SDL_BYTEORDER == SDL_LIL_ENDIAN && defined(MACOSX) && !defined(C_SDL2)) /* Mac OS X Intel builds use a weird RGBA order (alpha in the low 8 bits), a canvas RGBA */
 			case M_LIN32:
 				VGA_DrawLine=VGA_Draw_LIN32_Line_HWMouse;
 				break;

@@ -133,25 +133,22 @@ static void raster_fastfill(void *dest, INT32 scanline, const poly_extent *exten
     RASTERIZER MANAGEMENT
 ***************************************************************************/
 
-void raster_generic(UINT32 TMUS, UINT32 TEXMODE0, UINT32 TEXMODE1, void *destbase,
-					INT32 y, const poly_extent *extent,	const void *extradata)
+/* What the pixels of one scanline have in common. */
+struct raster_line
 {
-	const poly_extra_data *extra = (const poly_extra_data *)extradata;
-	voodoo_state *v = extra->state;
+	INT32 startx, stopx;
+	UINT16 *dest, *depth;
+	const UINT8 *dither_lookup, *dither4, *dither;
+};
+
+/* false: nothing of the scanline is inside the clipping window */
+static bool raster_line_start(raster_line *line, voodoo_state *v, void *destbase, INT32 y, const poly_extent *extent)
+{
 	stats_block *stats = &v->thread_stats[0];
 	DECLARE_DITHER_POINTERS;
 	INT32 startx = extent->startx;
 	INT32 stopx = extent->stopx;
-	INT32 iterr, iterg, iterb, itera;
-	INT32 iterz;
-	INT64 iterw, iterw0 = 0, iterw1 = 0;
-	INT64 iters0 = 0, iters1 = 0;
-	INT64 itert0 = 0, itert1 = 0;
-	UINT16 *depth;
-	UINT16 *dest;
-	INT32 dx, dy;
 	INT32 scry;
-	INT32 x;
 
 	/* determine the screen Y */
 	scry = y;
@@ -185,7 +182,7 @@ void raster_generic(UINT32 TMUS, UINT32 TEXMODE0, UINT32 TEXMODE1, void *destbas
 		{
 			stats->pixels_in += stopx - startx;
 			stats->clip_fail += stopx - startx;
-			return;
+			return false;
 		}
 
 		/* X clipping */
@@ -204,8 +201,37 @@ void raster_generic(UINT32 TMUS, UINT32 TEXMODE0, UINT32 TEXMODE1, void *destbas
 	}
 
 	/* get pointers to the target buffer and depth buffer */
-	dest = (UINT16 *)destbase + scry * v->fbi.rowpixels;
-	depth = (v->fbi.auxoffs != (UINT32)(~0)) ? ((UINT16 *)(v->fbi.ram + v->fbi.auxoffs) + scry * v->fbi.rowpixels) : NULL;
+	line->dest = (UINT16 *)destbase + scry * v->fbi.rowpixels;
+	line->depth = (v->fbi.auxoffs != (UINT32)(~0)) ? ((UINT16 *)(v->fbi.ram + v->fbi.auxoffs) + scry * v->fbi.rowpixels) : NULL;
+
+	line->startx = startx;
+	line->stopx = stopx;
+	line->dither_lookup = dither_lookup;
+	line->dither4 = dither4;
+	line->dither = dither;
+	return true;
+}
+
+void raster_generic(UINT32 TMUS, UINT32 TEXMODE0, UINT32 TEXMODE1, void *destbase,
+					INT32 y, const poly_extent *extent,	const void *extradata)
+{
+	const poly_extra_data *extra = (const poly_extra_data *)extradata;
+	voodoo_state *v = extra->state;
+	stats_block *stats = &v->thread_stats[0];
+	raster_line line;
+	INT32 iterr, iterg, iterb, itera;
+	INT32 iterz;
+	INT64 iterw, iterw0 = 0, iterw1 = 0;
+	INT64 iters0 = 0, iters1 = 0;
+	INT64 itert0 = 0, itert1 = 0;
+	INT32 dx, dy;
+	INT32 x;
+
+	if (!raster_line_start(&line, v, destbase, y, extent))
+		return;
+	const INT32 startx = line.startx, stopx = line.stopx;
+	UINT16 *const dest = line.dest, *const depth = line.depth;
+	const UINT8 *const dither_lookup = line.dither_lookup, *const dither4 = line.dither4, *const dither = line.dither;
 
 	/* compute the starting parameters */
 	dx = startx - (extra->ax >> 4);
@@ -531,6 +557,8 @@ void raster_generic_1tmu(void *destbase, INT32 y, const poly_extent *extent, con
 void raster_generic_2tmu(void *destbase, INT32 y, const poly_extent *extent, const void *extradata) {
 	raster_generic(2, v->tmu[0].reg[textureMode].u, v->tmu[1].reg[textureMode].u, destbase, y, extent, extradata);
 }
+
+#include "voodoo_raster.h"
 
 
 
@@ -1946,8 +1974,87 @@ default_case:
  *
  *************************************/
 
-void lfb_w(UINT32 offset, UINT32 data, UINT32 mem_mask) {
-	LOG(LOG_VOODOO,LOG_WARN)("V3D:WR LFB offset %X value %08X", offset, data);
+/* Most pictures and films are written as RGB 5-6-5 with nothing for the pixel pipeline to do but clipping and the
+   chroma key. Does such a write as lfb_w_any() would; false: it is another kind. */
+static inline bool lfb_w_plain(UINT32 offset, UINT32 data, UINT32 mem_mask)
+{
+	const UINT32 mode = v->reg[lfbMode].u, fbz = v->reg[fbzMode].u;
+
+	/* format 0, front or back buffer, red in the high bits, no swapping */
+	if ((mode & 0x1a2f) != 0 || v->ogl)
+		return false;
+
+	const bool pipeline = LFBMODE_ENABLE_PIXEL_PIPELINE(mode), key = pipeline && FBZMODE_ENABLE_CHROMAKEY(fbz);
+	int x = (offset << 1) & 0x3ff;
+	const int y = (offset >> 9) & 0x3ff;
+	int scry = y;
+	if (pipeline)
+	{
+		/* no stipple, depth buffer or alpha mask; no fog, alpha test or blending; the color path leaves the color */
+		if ((fbz & ((1 << 2) | (1 << 4) | (1 << 10) | (1 << 13))) != 0 || (v->reg[alphaMode].u & 0x11) != 0 ||
+			FOGMODE_ENABLE_FOG(v->reg[fogMode].u) || (v->reg[fbzColorPath].u & 0x1ff80) != 0 ||
+			(key && CHROMARANGE_ENABLE(v->reg[chromaRange].u)))
+			return false;
+		if (FBZMODE_Y_ORIGIN(fbz)) scry = (v->fbi.yorigin - y) & 0x3ff;
+	}
+	else if (LFBMODE_Y_ORIGIN(mode))
+		scry = (v->fbi.yorigin - y) & 0x3ff;
+
+	const UINT32 start = v->fbi.rgboffs[LFBMODE_WRITE_BUFFER_SELECT(mode) ? v->fbi.backbuf : v->fbi.frontbuf];
+	UINT16 *const dest = (UINT16 *)(v->fbi.ram + start);
+	const UINT32 destmax = (v->fbi.mask + 1 - start) / 2, row = (UINT32)scry * v->fbi.rowpixels;
+	const UINT32 keycolor = v->reg[chromaKey].u;
+	const UINT8 *dither_lookup = NULL;
+	if (FBZMODE_ENABLE_DITHERING(fbz))
+		dither_lookup = &(FBZMODE_DITHER_TYPE(fbz) ? dither2_lookup : dither4_lookup)[(y & 3) << 11];
+
+	for (; mem_mask != 0; x++, data >>= 16, mem_mask >>= 16)
+	{
+		if ((mem_mask & 0xffff) == 0)
+			continue;
+		if (pipeline && FBZMODE_ENABLE_CLIPPING(fbz))
+		{
+			const UINT32 columns = v->reg[clipLeftRight].u, rows = v->reg[clipLowYHighY].u;
+			if (x < (int)((columns >> 16) & 0x3ff) || x >= (int)(columns & 0x3ff) || scry < (int)((rows >> 16) & 0x3ff) || scry >= (int)(rows & 0x3ff))
+			{
+				v->fbi.lfb_stats.pixels_in++;
+				v->fbi.lfb_stats.clip_fail++;
+				continue;
+			}
+		}
+
+		UINT16 out = (UINT16)data;
+		if (key || dither_lookup)
+		{
+			int r, g, b;
+			EXTRACT_565_TO_888(data, r, g, b);
+			if (key && ((((UINT32)r << 16) | ((UINT32)g << 8) | (UINT32)b) ^ keycolor) << 8 == 0)
+			{
+				v->fbi.lfb_stats.chroma_fail++;
+				continue;
+			}
+			if (dither_lookup)
+			{
+				APPLY_DITHER(fbz, x, dither_lookup, r, g, b);
+				out = (UINT16)((r << 11) | (g << 5) | b);
+			}
+		}
+
+		if (pipeline)
+		{
+			if (FBZMODE_RGB_BUFFER_MASK(fbz)) dest[row + x] = out;
+			v->fbi.lfb_stats.pixels_out++;
+		}
+		else
+		{
+			if (row + x < destmax) dest[row + x] = out;
+			v->reg[fbiPixelsOut].u++;
+		}
+	}
+	return true;
+}
+
+static void lfb_w_any(UINT32 offset, UINT32 data, UINT32 mem_mask) {
 	UINT16 *dest, *depth;
 	UINT32 destmax, depthmax;
 
@@ -2550,6 +2657,14 @@ nextpixel:
 
 
 
+void lfb_w(UINT32 offset, UINT32 data, UINT32 mem_mask) {
+	if (LOG_LFB) LOG(LOG_VOODOO,LOG_WARN)("V3D:WR LFB offset %X value %08X", offset, data);
+	if (!lfb_w_plain(offset, data, mem_mask))
+		lfb_w_any(offset, data, mem_mask);
+}
+
+
+
 /*************************************
  *
  *  Voodoo texture RAM writes
@@ -2558,7 +2673,7 @@ nextpixel:
 
 INT32 texture_w(UINT32 offset, UINT32 data) {
 	int tmunum = (offset >> 19) & 0x03;
-	LOG(LOG_VOODOO,LOG_WARN)("V3D:write TMU%x offset %X value %X", tmunum, offset, data);
+	if (LOG_TEXTURE_RAM) LOG(LOG_VOODOO,LOG_WARN)("V3D:write TMU%x offset %X value %X", tmunum, offset, data);
 
 	tmu_state *t;
 
@@ -2807,7 +2922,7 @@ UINT32 register_r(UINT32 offset)
  *************************************/
 UINT32 lfb_r(UINT32 offset)
 {
-	LOG(LOG_VOODOO,LOG_WARN)("Voodoo:read LFB offset %X", offset);
+	if (LOG_LFB) LOG(LOG_VOODOO,LOG_WARN)("Voodoo:read LFB offset %X", offset);
 	UINT16 *buffer;
 	UINT32 bufmax;
 	UINT32 bufoffs;
@@ -3658,6 +3773,16 @@ static raster_info *find_rasterizer(voodoo_state *v, int texcount)
 	curinfo.hits = 0;
 	curinfo.next = nullptr;
 	curinfo.shader_ready = false;
+
+#ifdef VOODOO_RASTER_SIMD
+	/* or the fast one, if it knows this combination */
+	if (raster_simd_usable() && raster_plan_make(&curinfo.plan, curinfo.eff_color_path, curinfo.eff_alpha_mode, curinfo.eff_fog_mode,
+		curinfo.eff_fbz_mode, curinfo.eff_tex_mode_0, curinfo.eff_tex_mode_1, texcount))
+	{
+		curinfo.callback = raster_planned;
+		curinfo.is_generic = false;
+	}
+#endif
 
 	return add_rasterizer(v, &curinfo);
 }

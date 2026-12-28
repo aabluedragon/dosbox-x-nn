@@ -696,6 +696,46 @@ struct _dac_state
 };
 
 
+/* A combination of registers worked out for drawing; see voodoo_raster.h. */
+struct raster_pick								/* where the four values of a color come from, as byte indices */
+{
+	UINT8				varying[16];			/* for two pixels, in 16-bit lanes */
+	UINT8				third[16];				/* the same, in a vector of its own (constants, LOD values) */
+};
+
+struct raster_combine							/* (other - sub) * factor + add */
+{
+	raster_pick			other, sub, factor, add;
+	INT16				factor_xor[8];
+	UINT32				invert;					/* xor for the resulting color */
+	bool				subtracts;
+};
+
+struct raster_texture_plan
+{
+	raster_combine		math;
+	bool				plain;					/* the texel is the result */
+	bool				lod_values;				/* math uses the detail factor or the LOD fraction */
+	bool				uses_other;				/* math uses the color of the unit before */
+};
+
+struct raster_plan
+{
+	raster_combine		math;
+	raster_texture_plan	texture[2];
+	UINT8				tested_color, tested_alpha;	/* what the tests look at: iterated, texel, color1, 0 */
+	UINT8				blend_factor[16];
+	INT16				blend_xor[8];
+	UINT8				depth_function, alpha_function, fog_source;
+	bool				rgbzw_clamp, float_w, depth_from_w, depth_from_float_z, depth_bias, depth_compare_constant;
+	bool				write_rgb, write_depth, dither, dither_subtract;
+	bool				uses_iterated, uses_texel;
+	bool				tests, chroma_key, alpha_mask;
+	bool				fog, fog_constant, fog_zones, fog_dither, fog_no_color, fog_replaces;
+	bool				blend;
+};
+
+
 typedef struct _raster_info raster_info;
 struct _raster_info
 {
@@ -717,6 +757,7 @@ struct _raster_info
 	UINT32				so_vertex_shader;
 	UINT32				so_fragment_shader;
 	INT32*				shader_ulocations;
+	raster_plan			plan;					/* for raster_planned() */
 };
 
 
